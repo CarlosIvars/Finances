@@ -14,6 +14,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 
 from .models import UserProfile, AuditLog
 from .oauth_service import GoogleOAuthService
+from .security_monitoring import SecurityMonitor
+from .views import LoginRateThrottle
 
 logger = logging.getLogger('api')
 
@@ -24,6 +26,7 @@ class CSRFTokenView(APIView):
     pueda enviar la cabecera X-CSRFToken en peticiones mutantes (POST/PUT/DELETE).
     """
     permission_classes = [AllowAny]
+    throttle_classes = []
 
     @method_decorator(ensure_csrf_cookie)
     def get(self, request):
@@ -37,6 +40,7 @@ class AuthMeView(APIView):
     Si el usuario tiene una cookie de sesión válida, devuelve su información y perfil.
     """
     permission_classes = [AllowAny]
+    throttle_classes = []
 
     def get(self, request):
         if not request.user.is_authenticated:
@@ -139,6 +143,12 @@ class GoogleCallbackView(APIView):
                 existing_user = User.objects.filter(email__iexact=email).first()
                 if existing_user:
                     profile, _ = UserProfile.objects.get_or_create(user=existing_user)
+                    # SECURITY: el registro local no verifica el email. Si nos fiáramos, quien se
+                    # registrara antes con un email ajeno conservaría el acceso a la cuenta. Solo se
+                    # vincula si el email está verificado o si la sesión ya es de esa cuenta.
+                    already_inside = request.user.is_authenticated and request.user.pk == existing_user.pk
+                    if not profile.email_verified and not already_inside:
+                        return redirect(f"{frontend_url}/?auth_error=link_required")
                     if profile.google_sub and profile.google_sub != google_sub:
                         return HttpResponse(
                             "<h3>Conflicto de identidad: esta cuenta ya está vinculada a otro perfil de Google.</h3>",
@@ -219,6 +229,7 @@ class SessionLoginView(APIView):
     Rota la sesión para prevenir Session Fixation.
     """
     permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]
 
     def post(self, request):
         from django.contrib.auth import authenticate
@@ -234,10 +245,11 @@ class SessionLoginView(APIView):
             try:
                 user_obj = User.objects.get(email__iexact=username)
                 user = authenticate(request, username=user_obj.username, password=password)
-            except User.DoesNotExist:
+            except (User.DoesNotExist, User.MultipleObjectsReturned):
                 user = None
 
         if not user:
+            SecurityMonitor.record_failed_login(LoginRateThrottle().get_ident(request), username)
             return Response({'error': 'Credenciales incorrectas'}, status=status.HTTP_401_UNAUTHORIZED)
 
         # Iniciar sesión rotando la clave

@@ -4,11 +4,13 @@ Views para la app banking (Open Banking).
 import logging
 import os
 
+from django.utils import timezone
 from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from api.models import Transaction, UserConsent
 from banking.models import BankConnection, BankAccount, BankTransaction
 from banking.serializers import (
     BankConnectionSerializer, BankConnectionDetailSerializer,
@@ -17,6 +19,7 @@ from banking.serializers import (
     CreateConnectionSerializer, InstitutionSerializer,
     SyncLogSerializer,
 )
+from banking.providers import BankingUnavailable, is_demo
 from banking.services.connection_service import ConnectionService
 from banking.services.sync_service import SyncService
 
@@ -31,10 +34,14 @@ class InstitutionListView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        service = ConnectionService()
-        institutions = service.get_available_institutions()
-        serializer = InstitutionSerializer(institutions, many=True)
-        return Response(serializer.data)
+        try:
+            institutions = ConnectionService().get_available_institutions()
+        except BankingUnavailable:
+            return Response([])
+        demo = is_demo()
+        return Response([
+            {**item, 'is_demo': demo} for item in InstitutionSerializer(institutions, many=True).data
+        ])
 
 
 class BankConnectionViewSet(viewsets.ModelViewSet):
@@ -73,7 +80,10 @@ class BankConnectionViewSet(viewsets.ModelViewSet):
         serializer = CreateConnectionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        service = ConnectionService()
+        try:
+            service = ConnectionService()
+        except BankingUnavailable as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         redirect_url = serializer.validated_data.get(
             'redirect_url',
             os.environ.get('BANKING_CALLBACK_URL', 'http://localhost:8000/api/banking/callback/'),
@@ -85,6 +95,7 @@ class BankConnectionViewSet(viewsets.ModelViewSet):
             redirect_url=redirect_url,
         )
 
+        UserConsent.objects.create(user=request.user, consent_type='open_banking', granted=True)
         return Response(result, status=status.HTTP_201_CREATED)
 
     def destroy(self, request, pk=None):
@@ -93,8 +104,18 @@ class BankConnectionViewSet(viewsets.ModelViewSet):
         DELETE /api/banking/connections/{id}/
         """
         connection = self.get_object()
-        service = ConnectionService()
-        service.disconnect(connection)
+        try:
+            ConnectionService().disconnect(connection)
+        except BankingUnavailable:
+            connection.status = 'revoked'
+            connection.save(update_fields=['status'])
+        if connection.provider == 'mock':
+            # Los movimientos de la demo son inventados: no deben quedarse entre los reales.
+            now = timezone.now()
+            Transaction.objects.filter(
+                user=request.user, bank_transaction_link__bank_account__bank_connection=connection,
+                is_deleted=False,
+            ).update(is_deleted=True, deleted_at=now, updated_at=now)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=['post'], url_path='sync')
@@ -111,7 +132,10 @@ class BankConnectionViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        service = SyncService()
+        try:
+            service = SyncService()
+        except BankingUnavailable as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         sync_log = service.sync_connection(connection, sync_type='manual')
         serializer = SyncLogSerializer(sync_log)
         return Response(serializer.data)
@@ -185,7 +209,7 @@ class BankCallbackView(APIView):
         except Exception as e:
             logger.error("Callback error: %s", str(e))
             return Response(
-                {'error': str(e)},
+                {'error': 'No se ha podido completar la conexión con el banco.'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
@@ -220,8 +244,11 @@ class BankAccountTransactionsView(APIView):
             transactions = transactions.filter(booking_date__lte=date_to)
 
         # Paginación simple
-        limit = min(int(request.query_params.get('limit', 50)), 200)
-        offset = int(request.query_params.get('offset', 0))
+        try:
+            limit = max(1, min(int(request.query_params.get('limit', 50)), 200))
+            offset = max(0, int(request.query_params.get('offset', 0)))
+        except ValueError:
+            return Response({'error': 'Paginación no válida'}, status=status.HTTP_400_BAD_REQUEST)
         total = transactions.count()
         transactions = transactions[offset:offset + limit]
 

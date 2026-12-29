@@ -1,5 +1,7 @@
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from .models import Account, Category, Transaction, ImportBatch, ClassificationRule, Alert, Budget, TaxFilterPreset
+from .security_utils import STATEMENT_EXTENSIONS, generate_safe_storage_name, validate_uploaded_file
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -25,6 +27,14 @@ class CategorySerializer(serializers.ModelSerializer):
         parent = data.get('parent')
         if parent and request and parent.user != request.user:
             raise serializers.ValidationError({'parent': 'Categoría padre no válida.'})
+        # Dos niveles como máximo: presupuestos y análisis no contemplan más.
+        if parent:
+            if self.instance and parent.pk == self.instance.pk:
+                raise serializers.ValidationError({'parent': 'Una categoría no puede ser su propia madre.'})
+            if parent.parent_id:
+                raise serializers.ValidationError({'parent': 'Solo se admiten categorías y subcategorías.'})
+            if self.instance and self.instance.children.exists():
+                raise serializers.ValidationError({'parent': 'Esta categoría ya tiene subcategorías.'})
         return data
 
 
@@ -34,7 +44,16 @@ class AccountSerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'bank_name', 'initial_balance', 'currency', 'created_at']
 
 
-class TransactionSerializer(serializers.ModelSerializer):
+class OwnedCategoryMixin:
+    """SECURITY: la categoría recibida debe pertenecer al usuario autenticado."""
+
+    def validate_category(self, value):
+        if value and value.user_id != self.context['request'].user.id:
+            raise serializers.ValidationError('Categoría no válida para este usuario.')
+        return value
+
+
+class TransactionSerializer(OwnedCategoryMixin, serializers.ModelSerializer):
     category_name = serializers.ReadOnlyField(source='category.name')
     parent_category_name = serializers.ReadOnlyField(source='category.parent.name')
     category_color = serializers.ReadOnlyField(source='category.color')
@@ -55,21 +74,42 @@ class TransactionSerializer(serializers.ModelSerializer):
             'has_document', 'documents_count', 'document_ids',
             'created_at', 'updated_at'
         ]
-        read_only_fields = ['user', 'created_at', 'updated_at']
+        read_only_fields = [
+            'user', 'client_id', 'is_deleted', 'deleted_at', 'import_batch', 'created_at', 'updated_at'
+        ]
+        # Sin cuenta indicada, la vista usa la cuenta por defecto del usuario.
+        extra_kwargs = {'account': {'required': False}}
 
+    # `documents.all()` aprovecha el prefetch de la vista: no lanza una consulta por movimiento.
     def get_has_document(self, obj):
-        return obj.documents.exists() if hasattr(obj, 'documents') else False
+        return len(obj.documents.all()) > 0
 
     def get_documents_count(self, obj):
-        return obj.documents.count() if hasattr(obj, 'documents') else 0
+        return len(obj.documents.all())
 
     def get_document_ids(self, obj):
-        return list(obj.documents.values_list('id', flat=True)) if hasattr(obj, 'documents') else []
+        return [document.id for document in obj.documents.all()]
 
-    def validate_category(self, value):
-        if value and value.user != self.context['request'].user:
-            raise serializers.ValidationError("Categoría no válida para este usuario.")
+    def validate_account(self, value):
+        if value and value.user_id != self.context['request'].user.id:
+            raise serializers.ValidationError('Cuenta no válida para este usuario.')
         return value
+
+    def validate_amount(self, value):
+        if value == 0:
+            raise serializers.ValidationError('El importe no puede ser 0.')
+        return value
+
+    def validate(self, data):
+        # El signo del importe siempre concuerda con el tipo: gasto negativo, ingreso positivo.
+        kind = data.get('type', getattr(self.instance, 'type', None))
+        amount = data.get('amount', getattr(self.instance, 'amount', None))
+        if amount is not None and ('amount' in data or 'type' in data):
+            if kind == 'expense':
+                data['amount'] = -abs(amount)
+            elif kind == 'income':
+                data['amount'] = abs(amount)
+        return data
 
 
 class TaxFilterPresetSerializer(serializers.ModelSerializer):
@@ -85,9 +125,25 @@ class ImportBatchSerializer(serializers.ModelSerializer):
     class Meta:
         model = ImportBatch
         fields = ['id', 'file', 'uploaded_at', 'status']
+        read_only_fields = ['uploaded_at', 'status']
+        extra_kwargs = {'file': {'write_only': True}}
+
+    def validate_file(self, value):
+        content = value.read()
+        value.seek(0)
+        try:
+            validate_uploaded_file(content, value.name, allowed=STATEMENT_EXTENSIONS)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages)
+        return value
+
+    def create(self, validated_data):
+        # Nombre aleatorio: el original puede contener datos personales.
+        validated_data['file'].name = generate_safe_storage_name(validated_data['file'].name)
+        return super().create(validated_data)
 
 
-class ClassificationRuleSerializer(serializers.ModelSerializer):
+class ClassificationRuleSerializer(OwnedCategoryMixin, serializers.ModelSerializer):
     category_name = serializers.ReadOnlyField(source='category.name')
     category_color = serializers.ReadOnlyField(source='category.color')
     
@@ -103,7 +159,7 @@ class AlertSerializer(serializers.ModelSerializer):
         read_only_fields = ['user', 'created_at']
 
 
-class BudgetSerializer(serializers.ModelSerializer):
+class BudgetSerializer(OwnedCategoryMixin, serializers.ModelSerializer):
     category_name = serializers.ReadOnlyField(source='category.name')
     category_color = serializers.ReadOnlyField(source='category.color')
     category_icon = serializers.ReadOnlyField(source='category.icon')
@@ -148,7 +204,7 @@ class RegisterSerializer(serializers.Serializer):
 
     def validate_email(self, value):
         from django.contrib.auth.models import User
-        if User.objects.filter(email=value).exists():
+        if User.objects.filter(email__iexact=value).exists():
             raise serializers.ValidationError('Este email ya está registrado.')
         return value
 
@@ -208,5 +264,9 @@ class RegisterSerializer(serializers.Serializer):
         ]
         for cat in default_categories:
             Category.objects.create(user=user, **cat)
+
+        # Sin cuenta no se puede guardar ningún movimiento.
+        from .account_service import get_default_account
+        get_default_account(user)
 
         return user

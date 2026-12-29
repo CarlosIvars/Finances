@@ -73,7 +73,7 @@ class DocumentAndMatcherTestCase(TestCase):
             file_hash=meta['file_hash']
         )
         url = self.storage.get_url(doc)
-        self.assertTrue(url.startswith('/media/documents/'))
+        self.assertEqual(url, f'/api/documents/{doc.id}/file/')
 
     def test_exact_matcher_creates_alert(self):
         # Crear transacción bancaria

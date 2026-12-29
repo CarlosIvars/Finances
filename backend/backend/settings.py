@@ -14,6 +14,9 @@ from pathlib import Path
 from datetime import timedelta
 from dotenv import load_dotenv
 import os
+import sys
+
+from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -28,10 +31,35 @@ load_dotenv()
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY: Secret key from environment variable
-SECRET_KEY = os.environ.get('SECRET_KEY', 'dev-only-insecure-key-change-in-production')
+DEV_SECRET_KEY = 'dev-only-insecure-key-change-in-production'
+SECRET_KEY = os.environ.get('SECRET_KEY') or DEV_SECRET_KEY
 
-# SECURITY: Debug mode from environment variable
-DEBUG = os.environ.get('DEBUG', 'True') == 'True'
+# SECURITY: desactivado salvo que se pida expresamente (dev.sh lo activa).
+DEBUG = os.environ.get('DEBUG', 'False').lower() in ('true', '1')
+TESTING = 'test' in sys.argv
+
+# SECURITY: valores que han sido públicos en el repositorio. Nunca valen en producción.
+PUBLIC_SECRETS = {
+    DEV_SECRET_KEY,
+    'change-me-in-production-generate-a-real-key',
+    'tu-clave-segura',
+    'genera_una_clave_larga_y_aleatoria_aqui',
+    'm19gWLQ7EBRnXaUTf5heiZTNrVkvf1L6ehTFajLE1tk=',
+}
+
+
+def require_private_secret(name, value, help_text):
+    if not DEBUG and not TESTING and (not value or value in PUBLIC_SECRETS):
+        raise ImproperlyConfigured(
+            f'{name} no está configurada o usa un valor público. {help_text} '
+            'Para desarrollo local, arranca con DEBUG=True.'
+        )
+
+
+require_private_secret(
+    'SECRET_KEY', SECRET_KEY,
+    'Genera una con: python -c "import secrets; print(secrets.token_urlsafe(50))".',
+)
 
 # Allowed hosts: configurable via env var, defaults include local hosts and Cloudflare tunnels
 _allowed_hosts_env = os.environ.get('ALLOWED_HOSTS')
@@ -101,8 +129,9 @@ CSRF_COOKIE_SAMESITE = 'Lax'
 # REST Framework configuration - SECURITY: Require authentication + rate limiting
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework.authentication.SessionAuthentication',
+        # JWT primero: así una credencial caducada responde 401 y no 403.
         'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'rest_framework.authentication.SessionAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',  # SECURITY: Require auth
@@ -112,16 +141,20 @@ REST_FRAMEWORK = {
         'rest_framework.throttling.UserRateThrottle',
     ],
     'DEFAULT_THROTTLE_RATES': {
-        'anon': '5/minute',      # Login attempts / public endpoints
-        'user': '60/minute',     # Authenticated requests
-        'insights': '3/hour',    # IA generation (custom)
+        'anon': '30/minute',     # Endpoints públicos
+        'login': '10/minute',    # Intentos de inicio de sesión y registro
+        'user': '120/minute',    # Peticiones autenticadas
+        'insights': '10/hour',   # Generación con IA
     },
+    # Número de proxies de confianza delante de la app (Caddy, Cloudflare...). Con 0 se usa
+    # la IP de la conexión y no se puede falsear con X-Forwarded-For.
+    'NUM_PROXIES': int(os.environ.get('NUM_PROXIES', '0')),
 }
 
 # JWT Settings — RGPD hardened
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),   # Reduced from 30
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=1),      # Reduced from 7
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=30),     # App móvil: rota en cada uso
     'ROTATE_REFRESH_TOKENS': True,
     'BLACKLIST_AFTER_ROTATION': True,                  # Invalidate old refresh tokens
     'UPDATE_LAST_LOGIN': True,                         # Track last login
@@ -179,6 +212,16 @@ else:
     }
 
 
+# Los límites de peticiones se guardan en caché: en producción debe ser común a todos los workers.
+if not DEBUG and not TESTING:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+            'LOCATION': 'django_cache',
+        }
+    }
+
+
 # Password validation
 # https://docs.djangoproject.com/en/6.0/ref/settings/#auth-password-validators
 
@@ -217,7 +260,7 @@ STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 # Include frontend dist in static files (for Docker production build)
-FRONTEND_DIST = Path('/app/frontend-dist')
+FRONTEND_DIST = Path(os.environ.get('FRONTEND_DIST', '/app/frontend-dist'))
 if FRONTEND_DIST.exists():
     STATICFILES_DIRS = [FRONTEND_DIST]
     WHITENOISE_ROOT = FRONTEND_DIST  # Serve index.html at /
@@ -245,9 +288,6 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # RGPD & SECURITY — Production settings
 # ==========================================
 
-import sys
-TESTING = 'test' in sys.argv
-
 if not DEBUG and not TESTING:
     # Force HTTPS in real production
     SECURE_SSL_REDIRECT = os.environ.get('SECURE_SSL_REDIRECT', 'true').lower() == 'true'
@@ -262,8 +302,9 @@ if not DEBUG and not TESTING:
     SECURE_CONTENT_TYPE_NOSNIFF = True
 
     # Secure cookies
-    SESSION_COOKIE_SECURE = True
-    CSRF_COOKIE_SECURE = True
+    COOKIE_SECURE = os.environ.get('COOKIE_SECURE', 'true').lower() == 'true'
+    SESSION_COOKIE_SECURE = COOKIE_SECURE
+    CSRF_COOKIE_SECURE = COOKIE_SECURE
     SESSION_COOKIE_HTTPONLY = True
     CSRF_COOKIE_HTTPONLY = False  # SPA double-submit
     SESSION_COOKIE_SAMESITE = 'Lax'
@@ -274,9 +315,13 @@ if not DEBUG and not TESTING:
 
 # Open Banking Configuration
 BANKING_PROVIDER = os.environ.get('BANKING_PROVIDER', 'mock')
-BANKING_ENCRYPTION_KEY = os.environ.get(
-    'BANKING_ENCRYPTION_KEY',
-    'm19gWLQ7EBRnXaUTf5heiZTNrVkvf1L6ehTFajLE1tk='
+# El proveedor 'mock' genera movimientos inventados: solo tiene sentido en desarrollo.
+BANKING_DEMO_ENABLED = os.environ.get('BANKING_DEMO_ENABLED', str(DEBUG or TESTING)).lower() == 'true'
+BANKING_ENCRYPTION_KEY = os.environ.get('BANKING_ENCRYPTION_KEY', '')
+require_private_secret(
+    'BANKING_ENCRYPTION_KEY', BANKING_ENCRYPTION_KEY,
+    'Genera una con: python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())". '
+    'Si ya tenías tokens cifrados con la clave pública anterior, usa antes: manage.py rotate_encryption_key.',
 )
 
 # Google OAuth & Documents Storage Configuration

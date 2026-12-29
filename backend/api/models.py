@@ -1,6 +1,7 @@
 from django.db import models
 from django.contrib.auth.models import User
 from django.utils import timezone
+import uuid
 
 class Account(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='accounts')
@@ -59,7 +60,7 @@ class Transaction(models.Model):
     import_batch = models.ForeignKey(ImportBatch, on_delete=models.SET_NULL, null=True, blank=True, related_name='transactions')
     
     is_pending = models.BooleanField(default=True, help_text="Requires manual review/categorization")
-    client_id = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
+    client_id = models.CharField(max_length=64, null=True, blank=True, db_index=True)
     is_deleted = models.BooleanField(default=False, db_index=True)
     deleted_at = models.DateTimeField(null=True, blank=True)
     
@@ -70,6 +71,24 @@ class Transaction(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-date', '-id']
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'client_id'], name='unique_client_id_per_user'),
+        ]
+        indexes = [
+            models.Index(fields=['user', 'date'], name='api_tx_user_date_idx'),
+            models.Index(fields=['user', 'updated_at'], name='api_tx_user_updated_idx'),
+        ]
+
+    def save(self, *args, **kwargs):
+        # Identificador estable para sincronizar: ningún movimiento puede quedarse sin él.
+        if not self.client_id:
+            self.client_id = f'srv_{uuid.uuid4().hex}'
+            if kwargs.get('update_fields') is not None:
+                kwargs['update_fields'] = set(kwargs['update_fields']) | {'client_id'}
+        super().save(*args, **kwargs)
 
     @property
     def effective_tax_year(self):
@@ -91,6 +110,9 @@ class TaxFilterPreset(models.Model):
 
     class Meta:
         ordering = ['-is_system_preset', 'name']
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'name'], name='unique_tax_preset_per_user'),
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.aeat_box})" if self.aeat_box else self.name

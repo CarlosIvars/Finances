@@ -1,4 +1,5 @@
 import json
+from datetime import date
 
 from django.contrib.auth.models import User
 from django.test import TestCase
@@ -67,6 +68,7 @@ class MobileCategorySyncTests(TestCase):
             description='Factura de luz',
             amount=-42.50,
             type='expense',
+            client_id='mobile-transaction-1',
         )
 
         response = self.client.post(
@@ -168,7 +170,7 @@ class SyncViewSetTests(TestCase):
         self.user = User.objects.create_user(username='syncuser', password='password123', email='sync@test.com')
         self.account = Account.objects.create(user=self.user, name='Cuenta Principal', initial_balance=1000.00)
         self.cat = Category.objects.create(user=self.user, name='Supermercado', color='#ef4444', is_income=False)
-        self.budget = Budget.objects.create(user=self.user, category=self.cat, amount=250.00, month='2026-09-01')
+        self.budget = Budget.objects.create(user=self.user, category=self.cat, amount=250.00, month=date.today().replace(day=1))
         self.client.force_login(self.user)
 
     def test_sync_pull_includes_budgets(self):

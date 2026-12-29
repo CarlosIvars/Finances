@@ -17,7 +17,7 @@ from banking.models import (
 from banking.providers import get_provider
 from banking.providers.base import AccountInfo, TransactionInfo
 from api.models import Account, Transaction, Category, ClassificationRule
-from api.services import find_category_by_learning
+from api.services import contains_word, find_category_by_learning
 
 logger = logging.getLogger('banking')
 
@@ -286,7 +286,7 @@ class SyncService:
         'SHOPPING': ('ropa', 'otros gastos'),
         'UTILITIES': ('hogar', None),
         'ENTERTAINMENT': ('ocio', 'suscripciones'),
-        'INCOME': ('nómina', 'otros ingresos'),
+        'INCOME': ('otros ingresos', None),
     }
 
     def _ensure_local_account(
@@ -343,9 +343,8 @@ class SyncService:
             return learned
 
         # 2. Mapeo por comercio o palabras clave conocidas
-        search_text = search_desc.lower()
         for kw, (cat_target, cat_fallback) in self.MERCHANT_CATEGORY_MAP.items():
-            if kw in search_text:
+            if contains_word(search_desc, kw):
                 if cat_target and cat_target in categories_by_name:
                     return categories_by_name[cat_target]
                 if cat_fallback and cat_fallback in categories_by_name:
@@ -362,7 +361,8 @@ class SyncService:
 
         # 4. Fallback por tipo de ingreso/gasto
         if amount >= 0:
-            return categories_by_name.get('nómina') or categories_by_name.get('otros ingresos')
+            # Solo es nómina si el texto lo dice: cuenta como ingreso del trabajo en la Renta.
+            return categories_by_name.get('otros ingresos')
         else:
             return categories_by_name.get('otros gastos')
 
@@ -395,12 +395,15 @@ class SyncService:
                 ).first()
 
                 if not existing_tx:
+                    # Sin vincular aún a otro movimiento del banco: dos cargos iguales son dos cargos.
                     existing_tx = Transaction.objects.filter(
                         user=user,
                         account=local_account,
                         date=bt.booking_date,
                         amount=bt.amount,
                         description=bt.description,
+                        is_deleted=False,
+                        bank_transaction_link__isnull=True,
                     ).first()
 
                 if existing_tx:
@@ -409,8 +412,9 @@ class SyncService:
                     copied_or_linked += 1
                     continue
 
-                # 2. Asignar categoría
-                category = self._map_category(
+                # 2. Un traspaso entre cuentas propias no es ingreso, gasto ni nómina
+                is_transfer = contains_word(f'{bt.merchant_name} {bt.description}', 'traspaso')
+                category = None if is_transfer else self._map_category(
                     user=user,
                     category_code=bt.category_code,
                     merchant=bt.merchant_name,
@@ -421,7 +425,7 @@ class SyncService:
                 )
 
                 # 3. Crear Transaction en api.models
-                tx_type = 'income' if bt.amount >= 0 else 'expense'
+                tx_type = 'transfer' if is_transfer else ('income' if bt.amount >= 0 else 'expense')
                 bank_client_id = f"bank_{bt.id}_{bt.external_transaction_id}"[:64]
                 new_tx = Transaction.objects.create(
                     user=user,
@@ -441,7 +445,7 @@ class SyncService:
                         'external_id': bt.external_transaction_id,
                         'bank_transaction_id': bt.id,
                     },
-                    is_pending=category is None,
+                    is_pending=category is None and not is_transfer,
                 )
 
                 bt.transaction = new_tx

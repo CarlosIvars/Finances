@@ -89,11 +89,9 @@ class AuditMiddleware:
     @staticmethod
     def _get_client_ip(request) -> Optional[str]:
 
-        """Extrae IP del cliente."""
-        x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-        if x_forwarded_for:
-            return x_forwarded_for.split(',')[0].strip()
-        return request.META.get('REMOTE_ADDR')
+        """IP del cliente, sin fiarse de cabeceras que cualquiera puede falsear."""
+        from rest_framework.throttling import AnonRateThrottle
+        return AnonRateThrottle().get_ident(request)
 
 
 class SecurityHeadersMiddleware:

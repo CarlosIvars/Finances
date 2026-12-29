@@ -1,18 +1,24 @@
 """
-Servicio de Insights IA usando LangChain.
-Soporta: OpenAI, LM Studio (local), o reglas heurísticas como fallback.
+Servicio de Insights IA.
+Soporta LM Studio (local) y OpenAI por su API compatible, o reglas heurísticas si no hay modelo.
 RGPD: Anonimización de datos antes de envío a LLM + verificación de consentimiento.
 """
+import logging
 import os
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import List, Dict, Any
+
+import requests
 from django.db.models import Sum, Avg, Count
 from django.db.models.functions import TruncMonth
 from django.contrib.auth.models import User
 
 from .models import Transaction, Category, Alert, UserConsent
+
+logger = logging.getLogger('api')
 
 
 def clean_llm_response(text: str) -> str:
@@ -55,21 +61,24 @@ def anonymize_for_llm(text: str) -> str:
 def get_spending_summary(user: User, months: int = 2) -> Dict[str, Any]:
     """Obtiene resumen de gastos para análisis IA"""
     today = datetime.now().date()
-    start_date = today - timedelta(days=months * 30)
+    # Desde el día 1: con una ventana móvil el mes anterior salía incompleto en la comparación.
+    start_date = today.replace(day=1)
+    for _ in range(months - 1):
+        start_date = (start_date - timedelta(days=1)).replace(day=1)
     
     transactions = Transaction.objects.filter(
         user=user,
         date__gte=start_date,
         type='expense',
         is_deleted=False
-    )
+    ).order_by()  # Sin el orden por defecto, que rompería las agrupaciones.
     
     # Gastos por categoría
     by_category = transactions.values('category__name', 'category__id').annotate(
         total=Sum('amount'),
         count=Count('id'),
         avg=Avg('amount')
-    ).order_by('-total')
+    ).order_by('total')  # Los gastos son negativos: el mayor gasto es el menor número.
     
     # Gastos por mes
     by_month = transactions.annotate(
@@ -103,7 +112,7 @@ def get_spending_summary(user: User, months: int = 2) -> Dict[str, Any]:
         'total_expense': float(total_expense),
         'transaction_count': transaction_count,
         'recurring': anonymized_recurring,
-        'period_days': months * 30
+        'period_days': (today - start_date).days + 1
     }
 
 
@@ -141,38 +150,57 @@ def detect_anomalies(user: User) -> List[Dict]:
     return sorted(anomalies, key=lambda x: x['ratio'], reverse=True)[:5]
 
 
+@dataclass
+class LLMClient:
+    """Cliente mínimo de la API de chat que comparten LM Studio y OpenAI."""
+    base_url: str
+    api_key: str
+    model: str
+
+    def chat(self, system: str, user: str) -> str:
+        response = requests.post(
+            f'{self.base_url}/chat/completions',
+            headers={'Authorization': f'Bearer {self.api_key}'},
+            json={
+                'model': self.model,
+                'temperature': 0.7,
+                'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
+            },
+            timeout=90,
+        )
+        response.raise_for_status()
+        content = clean_llm_response(response.json()['choices'][0]['message']['content'] or '')
+        if not content:
+            raise ValueError('Respuesta vacía del modelo')
+        return content
+
+
+def fill_prompt(template: str, **values) -> str:
+    """
+    Sustituye {clave} por su valor. A diferencia de str.format, no falla si el prompt
+    (editable desde el admin) contiene otras llaves. Admite {total:.2f}.
+    """
+    def replace(match):
+        key, spec = match.group(1), match.group(2) or ''
+        return format(values[key], spec) if key in values else match.group(0)
+    return re.sub(r'\{(\w+)(?::([^{}]*))?\}', replace, template)
+
+
 def get_llm_client():
-    """
-    Obtiene el cliente LLM según configuración.
-    Prioridad: LM Studio (local) > OpenAI > Fallback heurístico
-    """
-    from langchain_openai import ChatOpenAI
-    
-    lm_studio_url = os.environ.get('LM_STUDIO_URL', 'http://localhost:1234/v1')
-    lm_studio_model = os.environ.get('LM_STUDIO_MODEL', 'deepseek/deepseek-r1-0528-qwen3-8b')
-    
+    """Prioridad: LM Studio (local) > OpenAI > ninguno (heurístico)."""
+    lm_studio_url = os.environ.get('LM_STUDIO_URL', 'http://localhost:1234/v1').rstrip('/')
     try:
-        import requests
-        response = requests.get(f"{lm_studio_url}/models", timeout=2)
-        if response.status_code == 200:
-            return ChatOpenAI(
-                base_url=lm_studio_url,
-                api_key="lm-studio",
-                model=lm_studio_model,
-                temperature=0.7
-            ), "LM Studio (local)"
-    except:
+        if requests.get(f'{lm_studio_url}/models', timeout=2).status_code == 200:
+            model = os.environ.get('LM_STUDIO_MODEL', 'deepseek/deepseek-r1-0528-qwen3-8b')
+            return LLMClient(lm_studio_url, 'lm-studio', model), 'LM Studio (local)'
+    except requests.RequestException:
         pass
-    
+
     openai_key = os.environ.get('OPENAI_API_KEY')
     if openai_key:
-        return ChatOpenAI(
-            model="gpt-4o-mini",
-            temperature=0.7,
-            api_key=openai_key
-        ), "OpenAI"
-    
-    return None, "Heurístico"
+        model = os.environ.get('OPENAI_MODEL', 'gpt-4o-mini')
+        return LLMClient('https://api.openai.com/v1', openai_key, model), 'OpenAI'
+    return None, 'Heurístico'
 
 
 def generate_insights_with_ai(user: User) -> List[Dict]:
@@ -188,9 +216,6 @@ def generate_insights_with_ai(user: User) -> List[Dict]:
             'related_data': {'type': 'consent_required', 'consent_type': 'ai_processing'}
         }]
 
-    from langchain_core.prompts import ChatPromptTemplate
-    from langchain_core.output_parsers import StrOutputParser
-    
     llm, provider = get_llm_client()
     
     if not llm:
@@ -267,24 +292,15 @@ Por favor, proporciona tu análisis profesional siguiendo el formato especificad
     system_prompt = LLMPrompt.get_prompt('insights_system', default_system_prompt)
     user_prompt = LLMPrompt.get_prompt('insights_user', default_user_prompt)
     
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", system_prompt),
-        ("user", user_prompt)
-    ])
-    
-    chain = prompt | llm | StrOutputParser()
-    
     try:
-        response = chain.invoke({
-            'days': summary['period_days'],
-            'total': summary['total_expense'],
-            'count': summary['transaction_count'],
-            'categories': category_text or "Sin datos suficientes",
-            'recurring': recurring_text or "No se detectaron gastos recurrentes"
-        })
-        
-        # Clean thinking tokens from response (for models like DeepSeek)
-        clean_response = clean_llm_response(response)
+        clean_response = llm.chat(system_prompt, fill_prompt(
+            user_prompt,
+            days=summary['period_days'],
+            total=abs(summary['total_expense']),
+            count=summary['transaction_count'],
+            categories=category_text or "Sin datos suficientes",
+            recurring=recurring_text or "No se detectaron gastos recurrentes",
+        ))
         
         # Get top category IDs for related data
         top_categories = [c['category__id'] for c in summary['by_category'][:5] if c['category__id']]
@@ -298,7 +314,7 @@ Por favor, proporciona tu análisis profesional siguiendo el formato especificad
             }
         }]
     except Exception as e:
-        print(f"Error calling LLM ({provider}): {e}")
+        logger.warning('llm_failed provider=%s error=%s', provider, type(e).__name__)
         return generate_insights_heuristic(user)
 
 
@@ -339,9 +355,9 @@ def generate_insights_heuristic(user: User) -> List[Dict]:
         pct = (diff / prev * 100) if prev > 0 else 0
         
         if diff > 0:
-            msg = f"📈 Este mes has gastado **{pct:.0f}% más** que el anterior ({curr:.2f}€ vs {prev:.2f}€)."
+            msg = f"📈 Este mes llevas gastado un **{pct:.0f}% más** que en todo el anterior ({curr:.2f}€ vs {prev:.2f}€)."
         else:
-            msg = f"📉 ¡Bien! Este mes has gastado **{abs(pct):.0f}% menos** que el anterior ({curr:.2f}€ vs {prev:.2f}€)."
+            msg = f"📉 Este mes llevas gastado un **{abs(pct):.0f}% menos** que en todo el anterior ({curr:.2f}€ vs {prev:.2f}€)."
         
         insights.append({
             'message': msg,
@@ -424,14 +440,32 @@ def create_alerts_from_insights(user: User) -> int:
     return created
 
 
+def spending_by_budget(user, budgets, month) -> Dict[int, float]:
+    """Gasto del mes por presupuesto. El de una categoría principal incluye sus subcategorías."""
+    next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+    direct = {
+        row['category']: abs(float(row['spent']))
+        for row in Transaction.objects.filter(
+            user=user, type='expense', is_deleted=False, date__gte=month, date__lt=next_month,
+        ).order_by().values('category').annotate(spent=Sum('amount'))
+    }
+    children = {}
+    for category_id, parent_id in Category.objects.filter(
+        user=user, parent__isnull=False
+    ).values_list('id', 'parent_id'):
+        children.setdefault(parent_id, []).append(category_id)
+    return {
+        b.category_id: sum(direct.get(c, 0.0) for c in [b.category_id, *children.get(b.category_id, [])])
+        for b in budgets
+    }
+
+
 def generate_budget_advice(user, month) -> str:
     """
     Genera consejos IA sobre cómo reducir gastos basándose en el presupuesto.
     Usa prompts de la base de datos si están configurados.
     RGPD: Verifica consentimiento antes de procesar.
     """
-    from langchain_core.prompts import ChatPromptTemplate
-    from langchain_core.output_parsers import StrOutputParser
     from .models import Budget, LLMPrompt
 
     # RGPD: Verificar consentimiento para procesamiento IA
@@ -443,29 +477,18 @@ def generate_budget_advice(user, month) -> str:
     
     if not llm:
         return generate_budget_advice_heuristic(user, month)
-    
-    # Get budget comparison data
-    next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+    if provider == 'OpenAI' and not UserConsent.has_consent(user, 'external_ai'):
+        return generate_budget_advice_heuristic(user, month)
     
     budgets = Budget.objects.filter(user=user, month=month).select_related('category')
     
-    spending = Transaction.objects.filter(
-        user=user,
-        type='expense',
-        is_deleted=False,
-        date__gte=month,
-        date__lt=next_month
-    ).values('category__name').annotate(
-        spent=Sum('amount')
-    )
-    
-    spending_map = {s['category__name']: abs(float(s['spent'])) for s in spending}
+    spending_map = spending_by_budget(user, budgets, month)
     
     # Build comparison text
     comparison_text = []
     over_budget = []
     for budget in budgets:
-        spent = spending_map.get(budget.category.name, 0)
+        spent = spending_map.get(budget.category_id, 0)
         diff = float(budget.amount) - spent
         status = "✅ bajo presupuesto" if diff >= 0 else "⚠️ EXCEDIDO"
         comparison_text.append(
@@ -526,55 +549,34 @@ Necesito un plan concreto para reducir mis gastos y cumplir mi presupuesto el pr
     system_prompt = LLMPrompt.get_prompt('budget_advice_system', default_system)
     user_prompt = LLMPrompt.get_prompt('budget_advice_user', default_user)
     
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", system_prompt),
-        ("user", user_prompt)
-    ])
-    
-    chain = prompt | llm | StrOutputParser()
-    
     try:
         over_budget_text = "\n".join([
             f"- {ob['category']}: excedido en {ob['excess']:.2f}€"
             for ob in over_budget
         ]) or "Ninguna (¡bien hecho!)"
         
-        response = chain.invoke({
-            'month': month.strftime('%B %Y'),
-            'comparison': "\n".join(comparison_text),
-            'over_budget': over_budget_text
-        })
-        
-        # Clean thinking tokens
-        return clean_llm_response(response)
+        return llm.chat(system_prompt, fill_prompt(
+            user_prompt,
+            month=month.strftime('%m/%Y'),
+            comparison="\n".join(comparison_text),
+            over_budget=over_budget_text,
+        ))
     except Exception as e:
-        print(f"Error generating budget advice: {e}")
+        logger.warning('llm_failed provider=%s error=%s', provider, type(e).__name__)
         return generate_budget_advice_heuristic(user, month)
 
 
 def generate_budget_advice_heuristic(user, month) -> str:
     """Genera consejos heurísticos cuando no hay LLM disponible"""
     from .models import Budget
-    
-    next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
-    
+
     budgets = Budget.objects.filter(user=user, month=month).select_related('category')
     
-    spending = Transaction.objects.filter(
-        user=user,
-        type='expense',
-        is_deleted=False,
-        date__gte=month,
-        date__lt=next_month
-    ).values('category__name').annotate(
-        spent=Sum('amount')
-    )
-    
-    spending_map = {s['category__name']: abs(float(s['spent'])) for s in spending}
+    spending_map = spending_by_budget(user, budgets, month)
     
     over_budget = []
     for budget in budgets:
-        spent = spending_map.get(budget.category.name, 0)
+        spent = spending_map.get(budget.category_id, 0)
         diff = float(budget.amount) - spent
         if diff < 0:
             over_budget.append({
@@ -583,6 +585,9 @@ def generate_budget_advice_heuristic(user, month) -> str:
                 'percentage': (spent / float(budget.amount) * 100) - 100
             })
     
+    if not budgets:
+        return 'No tienes presupuestos definidos para este mes. ¡Define uno primero!'
+
     if not over_budget:
         return "🎉 ¡Excelente! Estás dentro del presupuesto en todas las categorías. ¡Sigue así!"
     

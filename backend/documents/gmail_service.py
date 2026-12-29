@@ -5,6 +5,7 @@ import logging
 import urllib.parse
 from datetime import datetime, timezone, timedelta
 import requests
+from django.core.exceptions import ValidationError
 from django.conf import settings
 from .models import GmailAccount, Document
 from .storage import get_storage_manager
@@ -210,7 +211,12 @@ class GmailSyncService:
                 file_bytes = base64.urlsafe_b64decode(raw_base64.encode('UTF-8'))
 
                 # Guardar en Storage
-                saved_meta = storage.save_file(user.id, filename, file_bytes, mime_type)
+                # Un adjunto no válido se salta: no debe impedir procesar el resto.
+                try:
+                    saved_meta = storage.save_file(user.id, filename, file_bytes, mime_type)
+                except ValidationError as exc:
+                    logger.warning(f"Adjunto de Gmail descartado: {exc.messages}")
+                    continue
                 file_hash = saved_meta['file_hash']
 
                 # Verificar si ya existe este documento exacto por hash para el usuario

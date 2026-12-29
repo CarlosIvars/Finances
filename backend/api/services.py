@@ -1,7 +1,12 @@
 import re
-import pandas as pd
-from datetime import datetime
-from .models import Transaction, Account, ImportBatch, Category, ClassificationRule
+import unicodedata
+from collections import Counter
+
+from django.db import transaction as db_transaction
+
+from .account_service import get_default_account
+from .importer import read_statement
+from .models import Transaction, ImportBatch, Category, ClassificationRule
 
 
 def clean_description(text: str) -> str:
@@ -26,215 +31,144 @@ def clean_description(text: str) -> str:
     return text
 
 
+def normalize_words(text: str) -> str:
+    """Mayúsculas y sin tildes, para comparar comercios: 'Panadería' -> 'PANADERIA'."""
+    text = unicodedata.normalize('NFKD', text or '')
+    return ''.join(c for c in text if not unicodedata.combining(c)).upper()
+
+
+def contains_word(text: str, keyword: str) -> bool:
+    """True si `keyword` aparece como palabra completa: 'DIA' no está en 'MEDIAMARKT'."""
+    keyword = normalize_words(keyword).strip()
+    if not keyword:
+        return False
+    return re.search(rf'(?<![A-Z0-9]){re.escape(keyword)}(?![A-Z0-9])', normalize_words(text)) is not None
+
+
+# Palabras que aparecen en cualquier movimiento y no identifican al comercio.
+STOPWORDS = {
+    'COMPRA', 'COMPRAS', 'PAGO', 'PAGOS', 'ADEUDO', 'RECIBO', 'TARJ', 'TARJETA', 'TRANSFER', 'TRANSFERENCIA',
+    'VISA', 'MASTERCARD', 'DEBITO', 'CREDITO', 'EUR', 'EUROS', 'COMERCIO', 'BIZUM', 'CARGO', 'ABONO', 'CUENTA',
+    'MADRID', 'BARCELONA', 'VALENCIA', 'SEVILLA', 'ALICANTE', 'SPAIN', 'ESPANA', 'SLU', 'SAU', 'CON', 'DEL', 'LOS',
+    'LAS', 'POR', 'PARA', 'UNA', 'SIN', 'NUM', 'REF', 'CONCEPTO', 'GASTO', 'RAPIDO', 'BAR', 'RESTAURANTE',
+    'CAFETERIA', 'SUPER', 'SUPERMERCADO', 'TIENDA', 'ONLINE', 'INTERNET', 'TPV',
+}
+
+
 def extract_keywords(description: str) -> list:
-    """
-    Extract potential keywords from a description for learning.
-    Focuses on meaningful words (brands, establishments).
-    """
-    # Common words to ignore
-    stopwords = {
-        'COMPRA', 'PAGO', 'ADEUDO', 'RECIBO', 'TARJ', 'TRANSFER', 
-        'VISA', 'MASTERCARD', 'DEBITO', 'CREDITO', 'EUR', 'EUROS',
-        'MADRID', 'BARCELONA', 'SPAIN', 'ESPAÑA', 'SA', 'SL', 'SLU'
-    }
-    
-    # Extract words (alphanumeric, min 3 chars)
-    words = re.findall(r'\b[A-Z]{3,}\b', description.upper())
-    
-    # Filter stopwords and return unique
-    return list(set([w for w in words if w not in stopwords]))
+    """Palabras que identifican al comercio, en el orden en que aparecen."""
+    words = re.findall(r'[A-Z]{3,}', normalize_words(description))
+    return list(dict.fromkeys(word for word in words if word not in STOPWORDS))
 
 
 def find_category_by_learning(user, description: str, rules) -> Category:
     """
-    Smart categorization:
-    1. First check explicit rules
-    2. Then check if similar transactions were manually categorized
+    1. Reglas del usuario (la palabra clave más específica primero).
+    2. Movimientos parecidos que el usuario ya categorizó.
     """
-    description_upper = description.upper()
-    
-    # 1. Check explicit rules
-    for rule in rules:
-        if rule.keyword.upper() in description_upper:
+    for rule in sorted(rules, key=lambda rule: len(rule.keyword), reverse=True):
+        if contains_word(description, rule.keyword):
             return rule.category
-    
-    # 2. Learning from past categorizations
-    # Find transactions with similar keywords that have been categorized
-    keywords = extract_keywords(description)
-    
-    for keyword in keywords:
-        # Find a categorized transaction with this keyword
-        similar = Transaction.objects.filter(
+
+    for keyword in extract_keywords(description):
+        candidates = Transaction.objects.filter(
             user=user,
             description__icontains=keyword,
             category__isnull=False,
             is_pending=False,
             is_deleted=False
-        ).first()
-        
-        if similar:
-            # Create a new rule for future use (learning)
-            ClassificationRule.objects.get_or_create(
-                user=user,
-                keyword=keyword,
-                defaults={'category': similar.category}
-            )
-            return similar.category
-    
+        ).select_related('category')[:20]
+        for similar in candidates:
+            if contains_word(similar.description, keyword):
+                return similar.category
     return None
 
 
-def process_import(import_batch_id):
+def process_import(import_batch_id) -> dict:
     """
-    Process an uploaded Excel file:
-    1. Parse and normalize columns
-    2. Clean sensitive data
-    3. Smart categorization with learning
-    4. Deduplication
+    Importa un extracto. Devuelve cuántos movimientos se crean, cuántos ya existían
+    y cuántas filas no se han podido leer.
     """
     batch = ImportBatch.objects.get(id=import_batch_id)
-    file_path = batch.file.path
-    
     try:
-        # Determine engine
-        engine = 'xlrd' if file_path.endswith('.xls') else 'openpyxl'
-
-        # 1. Find Header
-        df_raw = pd.read_excel(file_path, engine=engine, header=None)
-        
-        header_row = 0
-        items_to_find = ["FECHA", "CONCEPTO", "IMPORTE", "SALDO", "DATE", "AMOUNT"]
-        
-        for idx, row in df_raw.iterrows():
-            row_str = " ".join([str(x).upper() for x in row.values])
-            if any(item in row_str for item in items_to_find):
-                header_row = idx
-                break
-        
-        # 2. Read Data
-        df = pd.read_excel(file_path, engine=engine, header=header_row)
-        
-        # 3. Normalize Columns
-        col_map = {}
-        for col in df.columns:
-            c_upper = str(col).upper()
-            if "date" not in col_map.values() and any(x in c_upper for x in ["FECHA", "DATE", "F. OPERA", "F. VALOR"]):
-                col_map[col] = "date"
-            elif "description" not in col_map.values() and any(x in c_upper for x in ["CONCEPTO", "DESCRIPTION"]):
-                col_map[col] = "description"
-            elif "amount" not in col_map.values() and any(x in c_upper for x in ["IMPORTE", "AMOUNT"]):
-                col_map[col] = "amount"
-                
-        df = df.rename(columns=col_map)
-        
-        if "date" not in df.columns or "amount" not in df.columns:
-            raise ValueError(f"Could not identify critical columns. Found: {df.columns.tolist()}")
-
-        # 4. Prepare for processing
-        created_count = 0
-        account, _ = Account.objects.get_or_create(
-            user=batch.user, 
-            name="Main Account", 
-            defaults={'initial_balance': 0}
-        )
-        
-        # Pre-load rules for efficiency
-        rules = list(ClassificationRule.objects.filter(user=batch.user).select_related('category'))
-
-        for _, row in df.iterrows():
-            if pd.isna(row['date']) or pd.isna(row['amount']):
-                continue
-                
-            # Date Parsing
-            raw_date = row['date']
-            if isinstance(raw_date, str):
-                try:
-                    date_obj = datetime.strptime(raw_date, "%d/%m/%Y").date()
-                except:
-                    date_obj = pd.to_datetime(raw_date).date()
-            else:
-                date_obj = raw_date.date() if hasattr(raw_date, 'date') else raw_date
-
-            # Amount
-            amount = row['amount']
-            
-            # Clean description (remove sensitive data)
-            raw_description = str(row.get('description', 'Sin concepto'))
-            clean_desc = clean_description(raw_description)
-            
-            # Determine type
-            t_type = 'income' if amount > 0 else 'expense'
-
-            # Deduplication (using cleaned description)
-            if Transaction.objects.filter(
-                user=batch.user, 
-                date=date_obj, 
-                amount=amount, 
-                description=clean_desc,
-                is_deleted=False
-            ).exists():
-                continue
-
-            # Smart categorization with learning
-            category = find_category_by_learning(batch.user, clean_desc, rules)
-            
-            # Refresh rules if a new one was created by learning
-            if category and not any(r.category == category for r in rules):
-                rules = list(ClassificationRule.objects.filter(user=batch.user).select_related('category'))
-
-            Transaction.objects.create(
-                user=batch.user,
-                account=account,
-                date=date_obj,
-                description=clean_desc,
-                amount=amount,
-                type=t_type,
-                raw_data=raw_description,  # Keep original for reference
-                import_batch=batch,
-                category=category,
-                is_pending=category is None
-            )
-            created_count += 1
-            
-        batch.status = 'processed'
-        batch.save()
-        return created_count
-
-    except Exception as e:
+        rows, unreadable = read_statement(batch.file.path)
+        with db_transaction.atomic():
+            created, duplicates = _store_rows(batch, rows)
+            batch.status = 'processed'
+            batch.save(update_fields=['status'])
+    except Exception:
         batch.status = 'error'
-        batch.save()
-        raise e
+        batch.save(update_fields=['status'])
+        raise
+    return {
+        'transactions_created': created,
+        'duplicates_skipped': duplicates,
+        'rows_unreadable': unreadable,
+    }
 
 
-def learn_from_categorization(transaction_id: int):
+def _store_rows(batch, rows) -> tuple:
+    account = get_default_account(batch.user)
+    rules = list(ClassificationRule.objects.filter(user=batch.user).select_related('category'))
+    already_saved = {}
+    seen = Counter()
+    created = duplicates = 0
+
+    for row in rows:
+        if row.amount == 0:
+            continue
+        description = (clean_description(row.description) or 'Sin concepto')[:255]
+        key = (row.date, row.amount, description)
+
+        # Dos cafés iguales el mismo día son dos movimientos: solo se descartan
+        # tantas repeticiones como hubiera ya guardadas antes de este archivo.
+        if key not in already_saved:
+            already_saved[key] = Transaction.objects.filter(
+                user=batch.user, date=row.date, amount=row.amount, description=description, is_deleted=False,
+            ).count()
+        seen[key] += 1
+        if seen[key] <= already_saved[key]:
+            duplicates += 1
+            continue
+
+        category = find_category_by_learning(batch.user, description, rules)
+        Transaction.objects.create(
+            user=batch.user,
+            account=account,
+            date=row.date,
+            description=description,
+            amount=row.amount,
+            type='income' if row.amount > 0 else 'expense',
+            raw_data=description,
+            import_batch=batch,
+            category=category,
+            is_pending=category is None,
+        )
+        created += 1
+    return created, duplicates
+
+
+def learn_from_categorization(transaction_id: int, user=None) -> int:
     """
-    Called when a user manually categorizes a transaction.
-    Creates rules based on keywords in the description.
-    
-    IMPORTANT: Only creates rules for FUTURE transactions.
-    Never modifies already-categorized transactions (those are validated by user).
+    Al categorizar a mano, aprende la palabra que identifica al comercio.
+    Si ya había una regla para ella, la corrige. No toca movimientos anteriores.
     """
-    try:
-        tx = Transaction.objects.get(id=transaction_id)
-        if not tx.category:
-            return 0
-        
-        keywords = extract_keywords(tx.description)
-        
-        # Create rules for the most significant keywords (max 2)
-        rules_created = 0
-        for keyword in keywords[:2]:
-            _, created = ClassificationRule.objects.get_or_create(
-                user=tx.user,
-                keyword=keyword,
-                defaults={'category': tx.category}
-            )
-            if created:
-                rules_created += 1
-        
-        # DO NOT update old transactions - they are already validated by user
-        # Rules will only apply to NEW imports
-        
-        return rules_created
-    except Transaction.DoesNotExist:
+    transactions = Transaction.objects.filter(id=transaction_id)
+    if user is not None:
+        transactions = transactions.filter(user=user)
+    tx = transactions.select_related('category').first()
+    if not tx or not tx.category:
         return 0
+
+    Transaction.objects.filter(pk=tx.pk).update(is_pending=False)
+    keywords = extract_keywords(tx.description)
+    if not keywords:
+        return 0
+    rule = ClassificationRule.objects.filter(user=tx.user, keyword=keywords[0]).first()
+    if rule:
+        if rule.category_id != tx.category_id:
+            rule.category = tx.category
+            rule.save(update_fields=['category'])
+        return 0
+    ClassificationRule.objects.create(user=tx.user, keyword=keywords[0], category=tx.category)
+    return 1

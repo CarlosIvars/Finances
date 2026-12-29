@@ -1,3 +1,4 @@
+import io
 import os
 import hashlib
 from abc import ABC, abstractmethod
@@ -31,6 +32,11 @@ class StorageManager(ABC):
         pass
 
     @abstractmethod
+    def open_file(self, document):
+        """Abre el archivo para lectura binaria."""
+        pass
+
+    @abstractmethod
     def delete_file(self, document) -> bool:
         """Elimina el archivo del almacenamiento."""
         pass
@@ -40,9 +46,9 @@ class LocalStorageManager(StorageManager):
     """Almacenamiento en disco local utilizando MEDIA_ROOT / documents / ..."""
 
     def save_file(self, user_id: int, file_name: str, content: bytes, mime_type: str = 'application/pdf') -> dict:
-        from api.security_utils import validate_uploaded_file, generate_safe_storage_name
+        from api.security_utils import DOCUMENT_EXTENSIONS, validate_uploaded_file, generate_safe_storage_name
         # Validar magic bytes, extensión y tamaño máximo (Sección 48)
-        validate_uploaded_file(content, file_name)
+        validate_uploaded_file(content, file_name, allowed=DOCUMENT_EXTENSIONS)
 
         now = datetime.now()
         clean_name = os.path.basename(file_name)
@@ -64,11 +70,12 @@ class LocalStorageManager(StorageManager):
         }
 
     def get_url(self, document) -> str:
-        if document.file and hasattr(document.file, 'url'):
-            return document.file.url
-        if document.storage_path:
-            return f"{settings.MEDIA_URL.rstrip('/')}/{document.storage_path}"
-        return ""
+        """Ruta autenticada: comprueba sesión y propietario antes de servir el archivo."""
+        return f"/api/documents/{document.pk}/file/"
+
+    def open_file(self, document):
+        path = document.storage_path or (document.file.name if document.file else '')
+        return default_storage.open(path, 'rb')
 
     def delete_file(self, document) -> bool:
         try:
@@ -99,8 +106,8 @@ class GCSStorageManager(StorageManager):
             raise RuntimeError("google-cloud-storage no está instalado en el entorno.")
 
     def save_file(self, user_id: int, file_name: str, content: bytes, mime_type: str = 'application/pdf') -> dict:
-        from api.security_utils import validate_uploaded_file, generate_safe_storage_name
-        validate_uploaded_file(content, file_name)
+        from api.security_utils import DOCUMENT_EXTENSIONS, validate_uploaded_file, generate_safe_storage_name
+        validate_uploaded_file(content, file_name, allowed=DOCUMENT_EXTENSIONS)
 
         now = datetime.now()
         clean_name = os.path.basename(file_name)
@@ -125,16 +132,14 @@ class GCSStorageManager(StorageManager):
             return LocalStorageManager().save_file(user_id, file_name, content, mime_type)
 
     def get_url(self, document) -> str:
-        if document.storage_path.startswith('gs://'):
-            try:
-                client = self._get_client()
-                bucket = client.bucket(self.bucket_name)
-                blob_name = document.storage_path.replace(f"gs://{self.bucket_name}/", "")
-                blob = bucket.blob(blob_name)
-                return blob.generate_signed_url(version="v4", expiration=3600, method="GET")
-            except Exception:
-                pass
         return LocalStorageManager().get_url(document)
+
+    def open_file(self, document):
+        if document.storage_path.startswith('gs://'):
+            bucket = self._get_client().bucket(self.bucket_name)
+            blob_name = document.storage_path.replace(f"gs://{self.bucket_name}/", "")
+            return io.BytesIO(bucket.blob(blob_name).download_as_bytes())
+        return LocalStorageManager().open_file(document)
 
     def delete_file(self, document) -> bool:
         if document.storage_path.startswith('gs://'):

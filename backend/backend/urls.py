@@ -25,10 +25,9 @@ def health_check(request):
     return JsonResponse({'status': 'ok', 'app': 'FinancIAs', 'message': 'Server is running'})
 
 from django.conf import settings
-from django.conf.urls.static import static
 
 urlpatterns = [
-    path('', health_check, name='health_check'),
+    path('api/health/', health_check, name='health_check'),
     path('admin/', admin.site.urls),
     path('api/', include('api.urls')),
     path('api/documents/', include('documents.urls')),
@@ -38,16 +37,17 @@ urlpatterns = [
     path('api/register/', RegisterView.as_view(), name='register'),
 ]
 
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+# SECURITY: los archivos subidos no se publican nunca en /media/. Las facturas se sirven en
+# /api/documents/<id>/file/, que comprueba la sesión y el propietario.
 
 # SPA catch-all: serve index.html for any non-API route (production only)
-FRONTEND_INDEX = Path('/app/frontend-dist/index.html')
+FRONTEND_INDEX = settings.FRONTEND_DIST / 'index.html'
 if FRONTEND_INDEX.exists():
     def spa_view(request):
         return HttpResponse(
             FRONTEND_INDEX.read_text(),
             content_type='text/html'
         )
-    urlpatterns += [re_path(r'^(?!api/|admin/).*$', spa_view)]
-
+    urlpatterns += [re_path(r'^(?!api/|admin/|media/|static/|assets/).*$', spa_view)]
+else:
+    urlpatterns += [path('', health_check)]

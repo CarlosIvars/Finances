@@ -3,7 +3,8 @@ import io
 from datetime import date
 from decimal import Decimal
 from django.db.models import Q, Sum
-from .models import Transaction, Category, TaxFilterPreset
+from .models import Transaction, TaxFilterPreset
+from .services import contains_word
 
 try:
     import openpyxl
@@ -86,15 +87,19 @@ SYSTEM_AEAT_PRESETS = [
 
 def ensure_system_presets(user):
     """Crea los presets oficiales de la AEAT para el usuario si no existen."""
-    for preset_data in SYSTEM_AEAT_PRESETS:
-        TaxFilterPreset.objects.get_or_create(
-            user=user,
-            name=preset_data['name'],
-            defaults={
-                'aeat_box': preset_data['aeat_box'],
-                'filters': preset_data['filters'],
-                'is_system_preset': True
-            }
+    existing = set(TaxFilterPreset.objects.filter(user=user).values_list('name', flat=True))
+    missing = [data for data in SYSTEM_AEAT_PRESETS if data['name'] not in existing]
+    if missing:
+        # Dos peticiones simultáneas no pueden duplicarlos: lo impide la restricción única.
+        TaxFilterPreset.objects.bulk_create(
+            [
+                TaxFilterPreset(
+                    user=user, name=data['name'], aeat_box=data['aeat_box'],
+                    filters=data['filters'], is_system_preset=True,
+                )
+                for data in missing
+            ],
+            ignore_conflicts=True,
         )
 
 
@@ -130,10 +135,12 @@ def get_tax_summary(user, year: int) -> dict:
     categories_breakdown = {}
 
     for tx in txs:
-        docs_count = tx.documents.count()
+        docs_count = len(tx.documents.all())
         if docs_count > 0:
             total_with_document += 1
 
+        if tx.type == 'transfer':
+            continue  # Un traspaso entre cuentas propias no es ingreso ni gasto.
         amt = abs(tx.amount)
         cat_name = tx.category.name if tx.category else 'Sin categoría'
         aeat_code = tx.category.aeat_code if tx.category and tx.category.aeat_code else ''
@@ -149,7 +156,7 @@ def get_tax_summary(user, year: int) -> dict:
         else:
             total_expense += amt
             # Donaciones
-            if aeat_code == 'DONACION_0722' or 'donaci' in cat_name.lower() or 'ong' in cat_name.lower():
+            if aeat_code == 'DONACION_0722' or 'donaci' in cat_name.lower() or contains_word(cat_name, 'ONG'):
                 donations_base += amt
             # Hipoteca pre-2013
             elif aeat_code == 'HIPOTECA_0698' or 'hipoteca' in cat_name.lower():
@@ -350,7 +357,7 @@ def export_tax_excel(user, year: int) -> io.BytesIO:
 
     detail_row = 2
     for tx in txs:
-        doc = tx.documents.first()
+        doc = next(iter(tx.documents.all()), None)
         is_deductible = tx.is_tax_deductible or (tx.category and tx.category.tax_deductible)
 
         ws_details.cell(row=detail_row, column=1, value=tx.date.strftime('%d/%m/%Y')).alignment = Alignment(horizontal="center")
@@ -360,7 +367,7 @@ def export_tax_excel(user, year: int) -> io.BytesIO:
         amt_cell.number_format = '#,##0.00 €'
         amt_cell.alignment = Alignment(horizontal="right")
 
-        ws_details.cell(row=detail_row, column=4, value='Ingreso' if tx.type == 'income' else 'Gasto').alignment = Alignment(horizontal="center")
+        ws_details.cell(row=detail_row, column=4, value={'income': 'Ingreso', 'transfer': 'Traspaso'}.get(tx.type, 'Gasto')).alignment = Alignment(horizontal="center")
         ws_details.cell(row=detail_row, column=5, value=tx.category.name if tx.category else 'Sin categoría')
         ws_details.cell(row=detail_row, column=6, value=tx.category.aeat_code if tx.category and tx.category.aeat_code else '-')
         ws_details.cell(row=detail_row, column=7, value='Sí' if is_deductible else 'No').alignment = Alignment(horizontal="center")
@@ -392,6 +399,7 @@ def export_tax_excel(user, year: int) -> io.BytesIO:
 def export_tax_csv(user, year: int) -> io.StringIO:
     """Genera exportación en formato CSV limpio."""
     output = io.StringIO()
+    output.write('\ufeff')  # BOM: Excel necesita esto para mostrar bien las tildes.
     writer = csv.writer(output, delimiter=';')
     writer.writerow([
         "Fecha", "Concepto", "Importe", "Tipo", "Categoria", "Casilla_AEAT",
@@ -406,12 +414,12 @@ def export_tax_csv(user, year: int) -> io.StringIO:
     ).select_related('category').prefetch_related('documents').order_by('date')
 
     for tx in txs:
-        doc = tx.documents.first()
+        doc = next(iter(tx.documents.all()), None)
         is_deductible = tx.is_tax_deductible or (tx.category and tx.category.tax_deductible)
         writer.writerow([
             tx.date.isoformat(),
             tx.description,
-            str(tx.amount),
+            str(tx.amount).replace('.', ','),
             tx.type,
             tx.category.name if tx.category else '',
             tx.category.aeat_code if tx.category and tx.category.aeat_code else '',

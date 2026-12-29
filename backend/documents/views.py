@@ -3,10 +3,11 @@ import time
 import secrets
 import logging
 from django.shortcuts import redirect
-from django.http import HttpResponse
+from django.core.exceptions import ValidationError
+from django.http import FileResponse, HttpResponse
 from django.utils import timezone
 from django.contrib.auth.models import User
-from rest_framework import viewsets, status
+from rest_framework import mixins, viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
@@ -23,7 +24,9 @@ from .gmail_service import GmailSyncService
 logger = logging.getLogger('api')
 
 
-class DocumentViewSet(viewsets.ModelViewSet):
+class DocumentViewSet(
+    mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.DestroyModelMixin, viewsets.GenericViewSet
+):
     """Gestión de documentos adjuntos (facturas, tickets, justificantes)."""
     serializer_class = DocumentSerializer
     permission_classes = [IsAuthenticated]
@@ -59,6 +62,25 @@ class DocumentViewSet(viewsets.ModelViewSet):
 
         return queryset
 
+    @action(detail=True, methods=['get'], url_path='file')
+    def file(self, request, pk=None):
+        """Sirve el archivo solo a su propietario (get_object filtra por usuario)."""
+        doc = self.get_object()
+        extension = os.path.splitext(doc.storage_path or doc.file_name)[1].lower()
+        content_type = {
+            '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+        }.get(extension, 'application/octet-stream')
+        try:
+            handle = get_storage_manager().open_file(doc)
+        except (FileNotFoundError, ValueError):
+            return Response({'error': 'El archivo ya no está disponible.'}, status=status.HTTP_404_NOT_FOUND)
+        response = FileResponse(handle, content_type=content_type, filename=doc.file_name)
+        # Permite la vista previa dentro de la propia app, y en ningún otro sitio.
+        response['X-Frame-Options'] = 'SAMEORIGIN'
+        response['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'self'"
+        response['Cache-Control'] = 'private, no-store'
+        return response
+
     def perform_destroy(self, instance):
         storage = get_storage_manager()
         storage.delete_file(instance)
@@ -93,7 +115,7 @@ class DocumentViewSet(viewsets.ModelViewSet):
             return Response({'error': 'transaction_id es obligatorio.'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            tx = Transaction.objects.get(id=tx_id, user=request.user)
+            tx = Transaction.objects.get(id=tx_id, user=request.user, is_deleted=False)
         except Transaction.DoesNotExist:
             return Response({'error': 'Transacción no encontrada.'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -123,7 +145,10 @@ class DocumentViewSet(viewsets.ModelViewSet):
         content = file_obj.read()
         storage = get_storage_manager()
         mime_type = file_obj.content_type or 'application/pdf'
-        saved_meta = storage.save_file(request.user.id, file_obj.name, content, mime_type)
+        try:
+            saved_meta = storage.save_file(request.user.id, file_obj.name, content, mime_type)
+        except ValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 
         tx_id = request.data.get('transaction_id')
         target_tx = None

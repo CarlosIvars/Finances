@@ -41,7 +41,7 @@ class LLMToolRegistry:
     @classmethod
     def _tool_get_user_transactions(cls, user, limit: int = 50, category_id: int = None, transaction_type: str = None) -> dict:
         limit = min(max(1, int(limit)), 100)
-        qs = Transaction.objects.filter(user=user).select_related('category', 'account').order_by('-date')
+        qs = Transaction.objects.filter(user=user, is_deleted=False).select_related('category', 'account').order_by('-date')
 
         if category_id:
             qs = qs.filter(category_id=category_id, category__user=user)
@@ -61,7 +61,7 @@ class LLMToolRegistry:
     @classmethod
     def _tool_get_user_budgets(cls, user) -> dict:
         budgets = list(Budget.objects.filter(user=user).select_related('category').values(
-            'id', 'amount', 'category__name', 'start_date', 'end_date'
+            'id', 'amount', 'category__name', 'month'
         ))
         return {'status': 'success', 'count': len(budgets), 'budgets': budgets}
 

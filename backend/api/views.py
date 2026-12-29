@@ -1,16 +1,20 @@
 import logging
-import os
-import shutil
 
-from rest_framework import viewsets, status
+from rest_framework import mixins, viewsets, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny, BasePermission
+from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
+from decimal import Decimal, InvalidOperation
+from django.db import transaction as db_transaction
 from django.db.models import Sum, Q
 from datetime import date, datetime, timedelta
 from collections import defaultdict
 from django.utils import timezone
+from .account_service import get_default_account
+from .importer import StatementError
 from .models import Account, Category, Transaction, ImportBatch, ClassificationRule, Alert, Budget, UserConsent, AuditLog
 from .serializers import (
     AccountSerializer, CategorySerializer, TransactionSerializer, 
@@ -19,6 +23,28 @@ from .serializers import (
 )
 
 logger = logging.getLogger('api')
+
+
+class LoginRateThrottle(AnonRateThrottle):
+    """Límite propio para inicio de sesión y registro, separado del resto de llamadas públicas."""
+    scope = 'login'
+
+
+class InsightsThrottle(UserRateThrottle):
+    """Límite para las acciones de IA (costosas y sensibles)."""
+    scope = 'insights'
+
+
+def parse_iso_date(value, field):
+    """Fecha AAAA-MM-DD o error 400 legible (antes provocaba un error 500)."""
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        raise ValidationError({field: 'Fecha no válida. Usa el formato AAAA-MM-DD.'})
+
+
+def parse_month(value):
+    return parse_iso_date(value, 'month').replace(day=1)
 
 
 class IsOwner(BasePermission):
@@ -33,6 +59,7 @@ class RegisterView(APIView):
     POST → Crea usuario, registra consentimiento, devuelve JWT tokens.
     """
     permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]
 
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
@@ -41,7 +68,10 @@ class RegisterView(APIView):
 
         user = serializer.save()
 
-        # Generate JWT tokens for auto-login
+        # La web usa cookie de sesión HttpOnly; los tokens son para otros clientes.
+        from django.contrib.auth import login
+        login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+
         from rest_framework_simplejwt.tokens import RefreshToken
         refresh = RefreshToken.for_user(user)
 
@@ -107,7 +137,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         queryset = Transaction.objects.filter(
             user=self.request.user, is_deleted=False
-        ).select_related('category', 'account').prefetch_related('documents')
+        ).select_related('category__parent', 'account').prefetch_related('documents')
         
         # Search filter
         search = self.request.query_params.get('search')
@@ -153,11 +183,11 @@ class TransactionViewSet(viewsets.ModelViewSet):
         # Date range
         date_after = self.request.query_params.get('date_after')
         if date_after:
-            queryset = queryset.filter(date__gte=date_after)
+            queryset = queryset.filter(date__gte=parse_iso_date(date_after, 'date_after'))
 
         date_before = self.request.query_params.get('date_before')
         if date_before:
-            queryset = queryset.filter(date__lte=date_before)
+            queryset = queryset.filter(date__lte=parse_iso_date(date_before, 'date_before'))
 
         # Amount range
         min_amount = self.request.query_params.get('min_amount')
@@ -189,10 +219,12 @@ class TransactionViewSet(viewsets.ModelViewSet):
     
     def perform_create(self, serializer):
         import uuid
-        client_id = serializer.validated_data.get('client_id')
-        if not client_id:
-            client_id = f"web_{uuid.uuid4().hex}"
-        serializer.save(user=self.request.user, client_id=client_id)
+        user = self.request.user
+        account = serializer.validated_data.get('account') or get_default_account(user)
+        serializer.save(
+            user=user, account=account, client_id=f'web_{uuid.uuid4().hex}',
+            is_pending=serializer.validated_data.get('category') is None,
+        )
     
     def perform_destroy(self, instance):
         instance.is_deleted = True
@@ -205,7 +237,8 @@ class TransactionViewSet(viewsets.ModelViewSet):
         # If category was updated, trigger learning
         if 'category' in request.data and request.data['category']:
             from .services import learn_from_categorization
-            learn_from_categorization(kwargs.get('pk'))
+            learn_from_categorization(kwargs.get('pk'), user=request.user)
+            response.data['is_pending'] = False
         
         return response
 
@@ -232,6 +265,9 @@ class TaxViewSet(viewsets.ViewSet):
             name = request.data.get('name')
             if not name:
                 return Response({'error': 'name es obligatorio.'}, status=status.HTTP_400_BAD_REQUEST)
+            name = str(name).strip()[:150]
+            if TaxFilterPreset.objects.filter(user=request.user, name=name).exists():
+                return Response({'error': 'Ya tienes un preset con ese nombre.'}, status=status.HTTP_400_BAD_REQUEST)
             preset = TaxFilterPreset.objects.create(
                 user=request.user,
                 name=name,
@@ -274,7 +310,8 @@ class TaxViewSet(viewsets.ViewSet):
         except ValueError:
             year = date.today().year
 
-        export_format = request.query_params.get('format', 'xlsx').lower()
+        # 'format' está reservado por DRF para elegir el formato de respuesta y daba 404.
+        export_format = request.query_params.get('file_format', 'xlsx').lower()
 
         if export_format == 'csv':
             csv_buffer = export_tax_csv(request.user, year)
@@ -290,11 +327,14 @@ class TaxViewSet(viewsets.ViewSet):
                 )
                 response['Content-Disposition'] = f'attachment; filename="IRPF_Declaracion_Renta_{year}.xlsx"'
                 return response
-            except Exception as e:
-                return Response({'error': f'Error al generar Excel: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            except Exception:
+                logger.exception('tax_export_failed')
+                return Response({'error': 'No se ha podido generar el Excel.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
-class ImportBatchViewSet(viewsets.ModelViewSet):
+class ImportBatchViewSet(
+    mixins.CreateModelMixin, mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet
+):
     """SECURITY: Filter import batches by authenticated user"""
     serializer_class = ImportBatchSerializer
     permission_classes = [IsAuthenticated]
@@ -310,10 +350,14 @@ class ImportBatchViewSet(viewsets.ModelViewSet):
         from .services import process_import
         batch = self.get_object()
         try:
-            count = process_import(batch.id)
-            return Response({'status': 'processed', 'transactions_created': count})
-        except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'status': 'processed', **process_import(batch.id)})
+        except StatementError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            logger.exception('import_failed')
+            return Response(
+                {'error': 'No se ha podido procesar el archivo.'}, status=status.HTTP_400_BAD_REQUEST
+            )
 
 
 class ClassificationRuleViewSet(viewsets.ModelViewSet):
@@ -367,15 +411,16 @@ class AlertViewSet(viewsets.ModelViewSet):
         alert.save()
         return Response({'status': 'dismissed'})
     
-    @action(detail=False, methods=['post'])
+    @action(detail=False, methods=['post'], throttle_classes=[InsightsThrottle])
     def generate_insights(self, request):
         """Generar nuevos insights con IA"""
         from .insights import create_alerts_from_insights
         try:
             count = create_alerts_from_insights(request.user)
             return Response({'status': 'generated', 'alerts_created': count})
-        except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            logger.exception('insights_failed')
+            return Response({'error': 'No se ha podido generar el análisis.'}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class BudgetViewSet(viewsets.ModelViewSet):
@@ -388,7 +433,7 @@ class BudgetViewSet(viewsets.ModelViewSet):
         # Filter by month if provided
         month = self.request.query_params.get('month')
         if month:
-            queryset = queryset.filter(month=month)
+            queryset = queryset.filter(month=parse_month(month))
         return queryset
     
     def perform_create(self, serializer):
@@ -397,43 +442,41 @@ class BudgetViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'])
     def bulk_save(self, request):
         """Guardar múltiples presupuestos de una vez"""
+        from .sync_service import save_budget
         budgets_data = request.data.get('budgets', [])
         month = request.data.get('month')
-        
+
         if not month:
             return Response({'error': 'month is required'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        created = 0
-        updated = 0
-        
+        if not isinstance(budgets_data, list):
+            raise ValidationError({'budgets': 'Debe ser una lista.'})
+        month = parse_month(month)
+
+        # SECURITY: solo categorías del propio usuario. Se valida todo antes de guardar nada.
+        own = {c.id: c for c in Category.objects.filter(user=request.user, is_income=False)}
+        to_save = []
         for item in budgets_data:
-            category_id = item.get('category_id')
-            amount = item.get('amount', 0)
-            
-            if category_id and float(amount) > 0:
-                budget, was_created = Budget.objects.update_or_create(
-                    user=request.user,
-                    category_id=category_id,
-                    month=month,
-                    defaults={'amount': amount}
-                )
-                if was_created:
-                    created += 1
-                else:
-                    updated += 1
-        
-        return Response({
-            'status': 'saved',
-            'created': created,
-            'updated': updated
-        })
-    
+            try:
+                category = own[int(item.get('category_id'))]
+                amount = Decimal(str(item.get('amount', 0)))
+                if not amount.is_finite():
+                    raise ValueError
+            except (KeyError, TypeError, ValueError, AttributeError, InvalidOperation):
+                raise ValidationError({'budgets': 'Categoría o importe no válidos.'})
+            to_save.append((category, amount))
+
+        counts = {'created': 0, 'updated': 0, 'deleted': 0}
+        with db_transaction.atomic():
+            for category, amount in to_save:
+                counts[save_budget(request.user, category, month, amount)] += 1
+        return Response({'status': 'saved', **counts})
+
     @action(detail=False, methods=['get'])
     def comparison(self, request):
         """Comparar presupuesto vs gasto real del mes con desglose jerárquico (árbol) y rollup"""
         month_str = request.query_params.get('month')
         if month_str:
-            month = date.fromisoformat(month_str)
+            month = parse_month(month_str)
         else:
             today = date.today()
             month = today.replace(day=1)
@@ -448,7 +491,7 @@ class BudgetViewSet(viewsets.ModelViewSet):
             type='expense',
             date__gte=month,
             date__lt=next_month
-        )
+        ).order_by()
         
         # Total real spent for the month across all transactions (avoids double counting)
         total_spent_agg = expense_txs.aggregate(total=Sum('amount'))['total']
@@ -456,6 +499,7 @@ class BudgetViewSet(viewsets.ModelViewSet):
         
         # Spending by category
         spending_records = expense_txs.values('category').annotate(spent=Sum('amount'))
+        uncategorized_spent = sum(abs(float(s['spent'])) for s in spending_records if s['category'] is None)
         direct_spending_map = {s['category']: abs(float(s['spent'])) for s in spending_records if s['category'] is not None}
         
         # Budgets for the month
@@ -583,17 +627,19 @@ class BudgetViewSet(viewsets.ModelViewSet):
             'tree': tree,
             'flat': flat_comparison,
             'total_budgeted': total_budgeted,
-            'total_spent': total_spent_global
+            'total_spent': total_spent_global,
+            # Gasto sin categoría: forma parte de total_spent aunque no esté en el árbol.
+            'uncategorized_spent': uncategorized_spent,
         })
     
-    @action(detail=False, methods=['post'])
+    @action(detail=False, methods=['post'], throttle_classes=[InsightsThrottle])
     def get_advice(self, request):
         """Obtener consejos IA sobre cómo reducir gastos"""
         from .insights import generate_budget_advice
         month_str = request.data.get('month')
         
         if month_str:
-            month = date.fromisoformat(month_str)
+            month = parse_month(month_str)
         else:
             today = date.today()
             month = today.replace(day=1)
@@ -601,12 +647,9 @@ class BudgetViewSet(viewsets.ModelViewSet):
         try:
             advice = generate_budget_advice(request.user, month)
             return Response({'advice': advice})
-        except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
-
-
-# Import for timedelta
-from datetime import timedelta
+        except Exception:
+            logger.exception('budget_advice_failed')
+            return Response({'error': 'No se han podido generar los consejos.'}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class SyncViewSet(viewsets.ViewSet):
@@ -618,7 +661,7 @@ class SyncViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['get'])
     def status(self, request):
         """Get sync status for the user"""
-        transactions_count = Transaction.objects.filter(user=request.user).count()
+        transactions_count = Transaction.objects.filter(user=request.user, is_deleted=False).count()
         categories_count = Category.objects.filter(user=request.user).count()
         
         return Response({
@@ -633,69 +676,17 @@ class SyncViewSet(viewsets.ViewSet):
         Pull transactions from server since a given timestamp.
         Used by mobile to get new/updated transactions.
         """
-        since = request.data.get('since')  # ISO timestamp or None for all
-        
-        queryset = Transaction.objects.filter(user=request.user).select_related('category__parent', 'account')
-        
-        if since:
-            try:
-                since_dt = datetime.fromisoformat(since.replace('Z', '+00:00'))
-                queryset = queryset.filter(Q(updated_at__gte=since_dt) | Q(created_at__gte=since_dt))
-            except ValueError:
-                return Response({'error': 'Invalid timestamp format'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        transactions_limit = 2000 if not since else 500
-        transactions = queryset.order_by('created_at')[:transactions_limit]  # Allow full history on initial/hard sync
-        serializer = SyncTransactionSerializer(transactions, many=True)
-        
-        # Collect deleted IDs for mobile synchronization
-        deleted_ids = list(
-            queryset.filter(is_deleted=True).values_list('id', flat=True)
-        )
-        deleted_client_ids = list(
-            queryset.filter(is_deleted=True).exclude(client_id__isnull=True).values_list('client_id', flat=True)
-        )
+        from .sync_service import SyncError, pull
+        try:
+            return Response(pull(
+                request.user,
+                since=request.data.get('since'),
+                cursor=request.data.get('cursor'),
+                paginate=bool(request.data.get('paginate')),
+            ))
+        except SyncError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Also return categories (they don't change often, small payload)
-        categories = Category.objects.filter(user=request.user).select_related('parent')
-        categories_data = [
-            {
-                'id': c.id,
-                'name': c.name,
-                'parent_id': c.parent_id,
-                'parent_name': c.parent.name if c.parent else None,
-                'color': c.color,
-                'icon': c.icon,
-                'is_income': c.is_income
-            }
-            for c in categories
-        ]
-        
-        # Budgets for user (most recent per category)
-        budgets = Budget.objects.filter(user=request.user).select_related('category').order_by('-month')
-        seen_cats = set()
-        budgets_data = []
-        for b in budgets:
-            if b.category_id not in seen_cats:
-                seen_cats.add(b.category_id)
-                budgets_data.append({
-                    'category_id': str(b.category_id),
-                    'category_name': b.category.name,
-                    'amount': float(b.amount),
-                    'color': b.category.color,
-                    'month': b.month.isoformat()
-                })
-        
-        return Response({
-            'transactions': serializer.data,
-            'deleted_ids': deleted_ids,
-            'deleted_client_ids': deleted_client_ids,
-            'categories': categories_data,
-            'budgets': budgets_data,
-            'server_time': timezone.now().isoformat(),
-            'has_more': queryset.count() > transactions_limit,
-        })
-    
     @action(detail=False, methods=['post'])
     def push(self, request):
         """
@@ -703,191 +694,20 @@ class SyncViewSet(viewsets.ViewSet):
         Creates new transactions or updates existing ones.
         Also accepts deleted_ids and deleted_client_ids for soft deletion.
         """
-        transactions_data = request.data.get('transactions', [])
-        deleted_ids = request.data.get('deleted_ids', [])
-        deleted_client_ids = request.data.get('deleted_client_ids', [])
-
-        # Process deletions from client
-        if isinstance(deleted_ids, list):
-            for del_id in deleted_ids:
-                if isinstance(del_id, int) or (isinstance(del_id, str) and del_id.isdigit()):
-                    Transaction.objects.filter(user=request.user, id=int(del_id), is_deleted=False).update(
-                        is_deleted=True, deleted_at=timezone.now(), updated_at=timezone.now()
-                    )
-                elif isinstance(del_id, str) and del_id:
-                    Transaction.objects.filter(user=request.user, client_id=del_id, is_deleted=False).update(
-                        is_deleted=True, deleted_at=timezone.now(), updated_at=timezone.now()
-                    )
-
-        if isinstance(deleted_client_ids, list):
-            for cid in deleted_client_ids:
-                if cid:
-                    Transaction.objects.filter(user=request.user, client_id=cid, is_deleted=False).update(
-                        is_deleted=True, deleted_at=timezone.now(), updated_at=timezone.now()
-                    )
-
-        if not isinstance(transactions_data, list):
-            return Response({'error': 'transactions must be a list'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get or create default account
-        account, _ = Account.objects.get_or_create(
-            user=request.user,
-            name="Main Account",
-            defaults={'initial_balance': 0}
-        )
-        
-        created = []
-        errors = []
-        
-        for tx_data in transactions_data:
-            try:
-                local_id = tx_data.get('local_id')
-                server_id = tx_data.get('server_id')
-                client_id = tx_data.get('client_id') or local_id
-
-                category = None
-                category_id = tx_data.get('category_id')
-                if category_id:
-                    try:
-                        category = Category.objects.get(id=category_id, user=request.user)
-                    except Category.DoesNotExist:
-                        category = None
-                
-                # Check if we already have this transaction:
-                # 1. By server_id
-                existing = None
-                if server_id and (isinstance(server_id, int) or (isinstance(server_id, str) and str(server_id).isdigit())):
-                    existing = Transaction.objects.filter(user=request.user, id=int(server_id)).first()
-
-                # 2. By client_id
-                if not existing and client_id:
-                    existing = Transaction.objects.filter(user=request.user, client_id=client_id).first()
-
-                # 3. Fallback: by date, description, amount
-                if not existing:
-                    existing = Transaction.objects.filter(
-                        user=request.user,
-                        description=tx_data.get('description', ''),
-                        date=tx_data.get('date'),
-                        amount=tx_data.get('amount'),
-                    ).first()
-                
-                if existing:
-                    update_fields = []
-                    if client_id and not existing.client_id:
-                        existing.client_id = client_id
-                        update_fields.append('client_id')
-                    new_desc = tx_data.get('description')
-                    if new_desc and existing.description != new_desc:
-                        existing.description = new_desc
-                        update_fields.append('description')
-                    new_amt = tx_data.get('amount')
-                    if new_amt is not None and existing.amount != new_amt:
-                        existing.amount = new_amt
-                        existing.type = 'income' if float(new_amt) >= 0 else 'expense'
-                        update_fields.extend(['amount', 'type'])
-                    new_dt = tx_data.get('date')
-                    if new_dt and str(existing.date) != str(new_dt):
-                        existing.date = new_dt
-                        update_fields.append('date')
-                    if tx_data.get('metadata') and not existing.metadata:
-                        existing.metadata = tx_data.get('metadata')
-                        update_fields.append('metadata')
-                    if category_id and category and existing.category_id != category.id:
-                        existing.category = category
-                        existing.is_pending = False
-                        update_fields.extend(['category', 'is_pending'])
-                    if update_fields:
-                        update_fields.append('updated_at')
-                        existing.save(update_fields=update_fields)
-
-                    created.append({
-                        'local_id': local_id,
-                        'client_id': existing.client_id,
-                        'server_id': existing.id,
-                        'status': 'updated' if update_fields else 'exists'
-                    })
-                    continue
-                
-                # Create new transaction
-                transaction = Transaction.objects.create(
-                    user=request.user,
-                    account=account,
-                    category=category,
-                    client_id=client_id,
-                    date=tx_data.get('date'),
-                    description=tx_data.get('description', ''),
-                    amount=tx_data.get('amount'),
-                    type=tx_data.get('type', 'expense'),
-                    raw_data=tx_data.get('raw_data', ''),
-                    metadata=tx_data.get('metadata', {}),
-                    is_pending=category is None,
-                )
-                
-                created.append({
-                    'local_id': local_id,
-                    'client_id': transaction.client_id,
-                    'server_id': transaction.id,
-                    'status': 'created'
-                })
-                
-            except Exception as e:
-                errors.append({
-                    'local_id': tx_data.get('local_id'),
-                    'error': str(e)
-                })
-        
-        # Handle optional budgets from mobile
-        budgets_data = request.data.get('budgets', [])
-        if isinstance(budgets_data, list) and budgets_data:
-            today = date.today()
-            current_month = today.replace(day=1)
-            for b in budgets_data:
-                try:
-                    cat_id = b.get('category_id')
-                    amount = float(b.get('amount', 0))
-                    cat = None
-                    if isinstance(cat_id, int) or (isinstance(cat_id, str) and cat_id.isdigit()):
-                        cat = Category.objects.filter(user=request.user, id=int(cat_id)).first()
-                    if not cat:
-                        cat_name = b.get('category_name')
-                        if cat_name:
-                            cat = Category.objects.filter(user=request.user, name__iexact=cat_name).first()
-                    if cat and amount > 0:
-                        Budget.objects.update_or_create(
-                            user=request.user,
-                            category=cat,
-                            month=current_month,
-                            defaults={'amount': amount}
-                        )
-                except Exception:
-                    pass
-
-        return Response({
-            'created': created,
-            'errors': errors,
-            'server_time': timezone.now().isoformat(),
-        })
+        from .sync_service import SyncError, push
+        try:
+            return Response(push(request.user, request.data))
+        except SyncError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 # ==========================================
 # RGPD Compliance Views
 # ==========================================
 
-from rest_framework.throttling import UserRateThrottle
-
-
-class InsightsThrottle(UserRateThrottle):
-    """Rate limit para generación de insights IA (costosa y sensible)."""
-    scope = 'insights'
-
-
 def _get_client_ip(request):
-    """Extrae la IP del cliente de forma segura."""
-    x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-    if x_forwarded_for:
-        return x_forwarded_for.split(',')[0].strip()
-    return request.META.get('REMOTE_ADDR')
+    """IP del cliente. Solo se fía de X-Forwarded-For si hay proxies de confianza configurados."""
+    return LoginRateThrottle().get_ident(request)
 
 
 class UserDataView(APIView):
@@ -900,6 +720,7 @@ class UserDataView(APIView):
 
     def get(self, request):
         """Derecho de acceso y portabilidad: exportar todos los datos."""
+        from documents.models import Document
         user = request.user
 
         data = {
@@ -916,6 +737,10 @@ class UserDataView(APIView):
             'categories': list(Category.objects.filter(user=user).values(
                 'id', 'name', 'color', 'is_income'
             )),
+            'documents': list(Document.objects.filter(user=user).values(
+                'id', 'file_name', 'file_size', 'mime_type', 'email_subject', 'email_sender', 'created_at'
+            )),
+            'alerts': list(Alert.objects.filter(user=user).values('type', 'title', 'message', 'created_at')),
             'transactions': list(Transaction.objects.filter(user=user).values(
                 'id', 'date', 'description', 'amount', 'type',
                 'category__name', 'account__name', 'created_at'
@@ -962,6 +787,21 @@ class UserDataView(APIView):
             details={'deleted_user_id': user_id}
         )
 
+        # Los archivos se borran antes que los registros: después ya no se sabría cuáles son.
+        from documents.models import Document
+        from documents.storage import get_storage_manager
+        storage = get_storage_manager()
+        failed_files = 0
+        for document in Document.objects.filter(user=user):
+            failed_files += not storage.delete_file(document)
+        for batch in ImportBatch.objects.filter(user=user):
+            try:
+                batch.file.delete(save=False)
+            except OSError:
+                failed_files += 1
+        if failed_files:
+            logger.error('user_files_not_deleted user=%s count=%s', user_id, failed_files)
+
         # Anonimizar consentimientos (prueba legal, sin referencia al usuario)
         UserConsent.objects.filter(user=user).update(user=None)
 
@@ -974,15 +814,10 @@ class UserDataView(APIView):
         ImportBatch.objects.filter(user=user).delete()
         Account.objects.filter(user=user).delete()
 
-        # Borrar archivos subidos
-        user_media = os.path.join('media', 'uploads')
-        if os.path.exists(user_media):
-            for batch in ImportBatch.objects.filter(user=user):
-                if batch.file and os.path.exists(batch.file.path):
-                    os.remove(batch.file.path)
-
         # Borrar usuario (invalida todos los tokens JWT)
         user.delete()
+        from django.contrib.auth import logout
+        logout(request)
 
         logger.info("user_account_deleted", extra={'deleted_user_id': user_id})
         return Response(

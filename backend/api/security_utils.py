@@ -14,12 +14,15 @@ MAGIC_BYTES = {
     '.jpg': [b'\xff\xd8\xff'],
     '.jpeg': [b'\xff\xd8\xff'],
     '.xlsx': [b'PK\x03\x04'],  # ZIP container format
+    '.xls': [b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'],  # OLE2
 }
 
-ALLOWED_EXTENSIONS = {'.pdf', '.png', '.jpg', '.jpeg', '.csv', '.xlsx'}
+ALLOWED_EXTENSIONS = {'.pdf', '.png', '.jpg', '.jpeg', '.csv', '.xlsx', '.xls'}
+DOCUMENT_EXTENSIONS = {'.pdf', '.png', '.jpg', '.jpeg'}
+STATEMENT_EXTENSIONS = {'.csv', '.xlsx', '.xls'}
 
 
-def validate_uploaded_file(content: bytes, filename: str, max_size: int = MAX_UPLOAD_SIZE_BYTES) -> str:
+def validate_uploaded_file(content: bytes, filename: str, max_size: int = MAX_UPLOAD_SIZE_BYTES, allowed=None) -> str:
     """
     Valida tamaño de archivo, extensión y magic bytes según Sección 48 de SECURITY_PLAN.md.
     Lanza ValidationError si el archivo no supera las comprobaciones.
@@ -32,8 +35,9 @@ def validate_uploaded_file(content: bytes, filename: str, max_size: int = MAX_UP
         raise ValidationError(f"El tamaño del archivo ({len(content)} bytes) supera el límite máximo permitido ({max_size} bytes).")
 
     ext = os.path.splitext(filename)[1].lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        raise ValidationError(f"Extensión de archivo no permitida: '{ext}'. Extensiones válidas: {', '.join(sorted(ALLOWED_EXTENSIONS))}")
+    allowed = allowed or ALLOWED_EXTENSIONS
+    if ext not in allowed:
+        raise ValidationError(f"Extensión de archivo no permitida: '{ext}'. Extensiones válidas: {', '.join(sorted(allowed))}")
 
     # Comprobación de magic bytes para formatos binarios
     expected_signatures = MAGIC_BYTES.get(ext)
