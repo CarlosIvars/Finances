@@ -1,54 +1,32 @@
-
-import { Card } from '../ui/Card';
-import { ArrowUpRight, ArrowDownRight, DollarSign } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, Wallet, type LucideIcon } from 'lucide-react';
+import { formatMoney } from '../../lib/format';
+import { Card } from './Card';
 
 interface StatCardProps {
     title: string;
     value: number;
     type: 'balance' | 'income' | 'expense';
-    trend?: number;
+    description?: string;
 }
 
-export function StatCard({ title, value, type, trend }: StatCardProps) {
-    const config = {
-        balance: {
-            icon: <DollarSign className="w-5 h-5 text-blue-500" />,
-            bg: "bg-blue-500/10 dark:bg-blue-500/15 border-blue-500/20",
-            text: "text-blue-500",
-            trendColor: "text-blue-500"
-        },
-        income: {
-            icon: <ArrowUpRight className="w-5 h-5 text-emerald-500" />,
-            bg: "bg-emerald-500/10 dark:bg-emerald-500/15 border-emerald-500/20",
-            text: "text-emerald-500",
-            trendColor: "text-emerald-500"
-        },
-        expense: {
-            icon: <ArrowDownRight className="w-5 h-5 text-red-500" />,
-            bg: "bg-red-500/10 dark:bg-red-500/15 border-red-500/20",
-            text: "text-red-500",
-            trendColor: "text-red-500"
-        }
-    };
+const STYLES: Record<StatCardProps['type'], { icon: LucideIcon; box: string }> = {
+    balance: { icon: Wallet, box: 'bg-primary/10 border-primary/20 text-primary' },
+    income: { icon: ArrowUpRight, box: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400' },
+    expense: { icon: ArrowDownRight, box: 'bg-red-500/10 border-red-500/20 text-red-600 dark:text-red-400' },
+};
 
-    const style = config[type];
-
+export function StatCard({ title, value, type, description }: StatCardProps) {
+    const { icon: Icon, box } = STYLES[type];
     return (
         <Card>
-            <div className="flex items-start justify-between">
-                <div>
-                    <p className="text-muted-foreground text-xs font-semibold mb-1.5 tracking-wider uppercase">{title}</p>
-                    <h3 className="text-3xl font-sans font-bold text-foreground tracking-tight">
-                        {value.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}
-                    </h3>
-                    {trend !== undefined && (
-                        <p className={`text-xs mt-2 font-medium ${style.trendColor} flex items-center gap-1 bg-secondary/80 inline-flex px-2.5 py-0.5 rounded-full border border-border/60`}>
-                            {trend > 0 ? '+' : ''}{trend}% vs mes anterior
-                        </p>
-                    )}
+            <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                    <p className="text-muted-foreground text-sm font-medium mb-1">{title}</p>
+                    <p className="text-2xl xl:text-3xl font-bold tabular-nums text-foreground">{formatMoney(value)}</p>
+                    {description && <p className="text-xs text-muted-foreground mt-1.5">{description}</p>}
                 </div>
-                <div className={`h-11 w-11 shrink-0 rounded-xl flex items-center justify-center border ${style.bg}`}>
-                    {style.icon}
+                <div className={`h-10 w-10 shrink-0 rounded-xl flex items-center justify-center border ${box}`}>
+                    <Icon className="w-5 h-5" />
                 </div>
             </div>
         </Card>

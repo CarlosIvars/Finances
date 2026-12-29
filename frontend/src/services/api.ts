@@ -16,36 +16,50 @@ const api = axios.create({
     },
 });
 
-// Inyectar automáticamente el token CSRF en peticiones mutantes
+// Token CSRF en las peticiones que modifican datos
 api.interceptors.request.use((config) => {
     const csrfToken = getCookie('csrftoken');
-    if (csrfToken) {
-        config.headers['X-CSRFToken'] = csrfToken;
-    }
-    // Soporte retroactivo temporal si aún existe token JWT en localStorage
-    const legacyToken = localStorage.getItem('access_token');
-    if (legacyToken && !config.headers.Authorization) {
-        config.headers.Authorization = `Bearer ${legacyToken}`;
-    }
+    if (csrfToken) config.headers['X-CSRFToken'] = csrfToken;
     return config;
 });
 
-// Interceptor de respuesta BFF
+// Si la sesión caduca, la app vuelve a la pantalla de inicio de sesión
 api.interceptors.response.use(
     (response) => response,
-    async (error) => {
-        // Si la sesión caduca en una petición a la API
-        if (error.response?.status === 401) {
-            const url = error.config?.url || '';
-            // Si no es la comprobación inicial de sesión
-            if (!url.includes('/auth/me') && !url.includes('/auth/login')) {
-                localStorage.removeItem('access_token');
-                localStorage.removeItem('refresh_token');
-            }
+    (error) => {
+        const url: string = error.config?.url || '';
+        if (error.response?.status === 401 && !url.includes('/auth/')) {
+            window.dispatchEvent(new Event('sessionExpired'));
         }
         return Promise.reject(error);
     }
 );
+
+export interface Transaction {
+    id: number;
+    client_id: string;
+    date: string;
+    description: string;
+    amount: string;
+    type: 'income' | 'expense' | 'transfer';
+    category: number | null;
+    category_name?: string | null;
+    parent_category_name?: string | null;
+    category_color?: string | null;
+    category_icon?: string | null;
+    account: number;
+    account_name?: string;
+    raw_data?: string;
+    metadata?: Record<string, string>;
+    is_pending: boolean;
+    tax_year: number | null;
+    effective_tax_year: number;
+    is_tax_deductible: boolean;
+    has_document: boolean;
+    documents_count: number;
+    created_at: string;
+    updated_at: string;
+}
 
 export interface AuthUser {
     id: number;
@@ -69,12 +83,8 @@ export const authService = {
         return res.data.csrfToken;
     },
     async getAuthStatus(): Promise<AuthStatusResponse> {
-        try {
-            const res = await api.get<AuthStatusResponse>('/auth/me/');
-            return res.data;
-        } catch {
-            return { authenticated: false, user: null };
-        }
+        const res = await api.get<AuthStatusResponse>('/auth/me/');
+        return res.data;
     },
     async getGoogleLoginUrl(): Promise<string> {
         const res = await api.get<{ url: string }>('/auth/google/url/');
@@ -84,22 +94,26 @@ export const authService = {
         // Asegurar que la cookie CSRF está configurada
         await this.getCsrfToken().catch(() => {});
         const res = await api.post<{ status: string; user: AuthUser }>('/auth/login/', { username, password });
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
         return res.data;
     },
+    async register(data: Record<string, unknown>): Promise<AuthUser> {
+        await this.getCsrfToken().catch(() => {});
+        const res = await api.post<{ user: AuthUser }>('/register/', data);
+        return res.data.user;
+    },
     async logout(): Promise<void> {
-        try {
-            await api.post('/auth/logout/');
-        } finally {
-            localStorage.removeItem('access_token');
-            localStorage.removeItem('refresh_token');
-        }
+        await api.post('/auth/logout/');
     }
 };
 
+export interface ImportResult {
+    transactions_created: number;
+    duplicates_skipped: number;
+    rows_unreadable: number;
+}
+
 // File Upload
-export const uploadFile = async (file: File) => {
+export const uploadFile = async (file: File): Promise<ImportResult> => {
     const formData = new FormData();
     formData.append('file', file);
     const createResponse = await api.post('/imports/', formData, {
@@ -113,45 +127,49 @@ export const uploadFile = async (file: File) => {
 };
 
 // Transactions
-export const getTransactions = async (params?: Record<string, any>) => {
-    const response = await api.get('/transactions/', { params });
+export const getTransactions = async (): Promise<Transaction[]> => {
+    const response = await api.get('/transactions/');
     return response.data;
 };
 
-export const updateTransaction = async (
-    id: number,
-    data: {
-        category?: number | null;
-        is_tax_deductible?: boolean;
-        tax_year?: number | null;
-        tax_tags?: string[];
-        description?: string;
-        amount?: number;
-    }
-) => {
-    const response = await api.patch(`/transactions/${id}/`, data);
-    return response.data;
-};
-
-export interface CreateTransactionData {
+export interface TransactionInput {
     description: string;
     amount: number;
     category: number | null;
     date: string;
-    type: 'income' | 'expense';
-    account: number;
-    tax_year?: number | null;
-    is_tax_deductible?: boolean;
+    type: Transaction['type'];
+    tax_year: number | null;
+    is_tax_deductible: boolean;
 }
 
-export const createTransaction = async (data: CreateTransactionData) => {
+export const createTransaction = async (data: Partial<TransactionInput>): Promise<Transaction> => {
     const response = await api.post('/transactions/', data);
     return response.data;
 };
 
-// Accounts
-export const getAccounts = async () => {
-    const response = await api.get('/accounts/');
+export const updateTransaction = async (id: number, data: Partial<TransactionInput>): Promise<Transaction> => {
+    const response = await api.patch(`/transactions/${id}/`, data);
+    return response.data;
+};
+
+export const deleteTransaction = async (id: number): Promise<void> => {
+    await api.delete(`/transactions/${id}/`);
+};
+
+interface PushResult {
+    created: { local_id: string; status: string }[];
+    errors: { local_id: string; error: string }[];
+}
+
+/** Sube los movimientos guardados sin conexión. El servidor ignora los que ya tenga. */
+export const pushPending = async (pending: {
+    id: string; description: string; amount: number; category_id: number | null; date: string; type: string;
+}[]): Promise<PushResult> => {
+    const response = await api.post('/sync/push/', {
+        transactions: pending.map(({ id, description, amount, category_id, date, type }) => ({
+            local_id: id, client_id: id, description, amount, category_id, date, type,
+        })),
+    });
     return response.data;
 };
 
@@ -166,7 +184,6 @@ export interface Category {
     parent_name?: string | null;
     subcategories?: Category[];
 }
-export const Category = {};
 
 export const getCategories = async (): Promise<Category[]> => {
     const response = await api.get('/categories/');
@@ -306,6 +323,7 @@ export interface BudgetComparisonResponse {
     flat?: BudgetComparison[];
     total_budgeted: number;
     total_spent: number;
+    uncategorized_spent: number;
 }
 
 export const getBudgets = async (month?: string): Promise<Budget[]> => {
@@ -363,7 +381,14 @@ export const deleteUserAccount = async () => {
     return response.data;
 };
 
-export const getProfilingInfo = async () => {
+export interface ProfilingInfo {
+    description: string;
+    data_used: string[];
+    data_NOT_used: string[];
+    impact: string;
+}
+
+export const getProfilingInfo = async (): Promise<{ automated_processing: ProfilingInfo }> => {
     const response = await api.get('/user/profiling-info/');
     return response.data;
 };
@@ -375,6 +400,7 @@ export interface BankInstitution {
     name: string;
     logo_url: string;
     country: string;
+    is_demo: boolean;
 }
 
 export interface BankTransactionItem {
@@ -458,7 +484,7 @@ export interface TaxPreset {
     id: number;
     name: string;
     aeat_box: string;
-    filters: Record<string, any>;
+    filters: Record<string, unknown>;
     is_system_preset: boolean;
     created_at: string;
     updated_at: string;
@@ -498,10 +524,6 @@ export interface TaxSummaryResponse {
     metrics: TaxMetrics;
     categories_breakdown: TaxCategoryBreakdown[];
 }
-export const TaxPreset = {};
-export const TaxMetrics = {};
-export const TaxCategoryBreakdown = {};
-export const TaxSummaryResponse = {};
 
 export const getTaxPresets = async (): Promise<TaxPreset[]> => {
     const response = await api.get('/tax/presets/');
@@ -511,7 +533,7 @@ export const getTaxPresets = async (): Promise<TaxPreset[]> => {
 export const createTaxPreset = async (data: {
     name: string;
     aeat_box?: string;
-    filters: Record<string, any>;
+    filters: Record<string, unknown>;
 }): Promise<TaxPreset> => {
     const response = await api.post('/tax/presets/', data);
     return response.data;
@@ -529,7 +551,7 @@ export const getTaxSummary = async (year?: number): Promise<TaxSummaryResponse> 
 
 export const exportTaxReport = async (year: number, format: 'xlsx' | 'csv' = 'xlsx') => {
     const response = await api.get('/tax/export/', {
-        params: { year, format },
+        params: { year, file_format: format },
         responseType: 'blob'
     });
     const blob = new Blob([response.data], {
@@ -586,8 +608,6 @@ export interface GmailStatusResponse {
     suggested_count: number;
     matched_count: number;
 }
-export const DocumentItem = {};
-export const GmailStatusResponse = {};
 
 export const getDocuments = async (params?: {
     status?: string;

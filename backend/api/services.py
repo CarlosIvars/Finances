@@ -6,6 +6,7 @@ from django.db import transaction as db_transaction
 
 from .account_service import get_default_account
 from .importer import read_statement
+from .merchants import categories_by_name, guess_category
 from .models import Transaction, ImportBatch, Category, ClassificationRule
 
 
@@ -110,6 +111,7 @@ def process_import(import_batch_id) -> dict:
 def _store_rows(batch, rows) -> tuple:
     account = get_default_account(batch.user)
     rules = list(ClassificationRule.objects.filter(user=batch.user).select_related('category'))
+    by_name = categories_by_name(batch.user)
     already_saved = {}
     seen = Counter()
     created = duplicates = 0
@@ -131,14 +133,18 @@ def _store_rows(batch, rows) -> tuple:
             duplicates += 1
             continue
 
+        is_income = row.amount > 0
         category = find_category_by_learning(batch.user, description, rules)
+        # Una regla de gasto no debe categorizar una devolución o un ingreso, ni al revés.
+        if category is None or category.is_income != is_income:
+            category = guess_category(description, is_income, by_name)
         Transaction.objects.create(
             user=batch.user,
             account=account,
             date=row.date,
             description=description,
             amount=row.amount,
-            type='income' if row.amount > 0 else 'expense',
+            type='income' if is_income else 'expense',
             raw_data=description,
             import_batch=batch,
             category=category,

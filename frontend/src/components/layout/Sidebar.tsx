@@ -1,81 +1,70 @@
-
-import {
-    LayoutDashboard, Receipt, PieChart, Import, Settings, LogOut,
-    Sparkles, Wallet, Shield, Landmark, FolderTree, Calculator, FileText
-} from 'lucide-react';
+import { LogOut } from 'lucide-react';
+import { pathFor, type TabId } from '../../lib/routes';
+import { GROUPS } from './navigation';
 
 interface SidebarProps {
-    activeTab: string;
-    onTabChange: (tab: string) => void;
-    onLogout?: () => void;
+    activeTab: TabId;
+    onTabChange: (tab: TabId) => void;
+    onLogout: () => void;
 }
 
-export function Sidebar({ activeTab, onTabChange, onLogout }: SidebarProps) {
-    const menuItems = [
-        { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard size={20} /> },
-        { id: 'banking', label: 'Bancos (Open Banking)', icon: <Landmark size={20} /> },
-        { id: 'transactions', label: 'Transacciones', icon: <Receipt size={20} /> },
-        { id: 'documents', label: 'Facturas y Documentos', icon: <FileText size={20} /> },
-        { id: 'tax', label: 'Declaración Renta (IRPF)', icon: <Calculator size={20} /> },
-        { id: 'categories', label: 'Categorías (Árbol)', icon: <FolderTree size={20} /> },
-        { id: 'analytics', label: 'Análisis', icon: <PieChart size={20} /> },
-        { id: 'budget', label: 'Presupuesto', icon: <Wallet size={20} /> },
-        { id: 'insights', label: 'Insights IA', icon: <Sparkles size={20} /> },
-        { id: 'import', label: 'Importar', icon: <Import size={20} /> },
-        { id: 'privacy', label: 'Privacidad', icon: <Shield size={20} /> },
-    ];
-
+/** Contenido del menú: lo comparten la barra lateral de escritorio y el menú «Más» del móvil. */
+export function NavigationMenu({ activeTab, onTabChange, onLogout }: SidebarProps) {
     return (
-        <aside className="w-64 h-screen fixed left-0 top-0 bg-card/90 dark:bg-card/75 backdrop-blur-xl border-r border-border/80 dark:border-white/[0.08] flex flex-col z-50 transition-colors duration-300 shadow-sm">
-            <div className="p-6 border-b border-border/60">
-                <h1 className="text-2xl font-sans font-bold flex items-center gap-2.5 text-foreground tracking-tight">
-                    <div className="w-9 h-9 p-1 bg-primary/10 dark:bg-primary/15 border border-primary/20 rounded-xl flex items-center justify-center overflow-hidden">
-                        <img src="/logo.png" alt="FinancIAs Logo" className="w-full h-full object-contain" />
+        <>
+            <nav aria-label="Principal" className="flex-1 p-3.5 overflow-y-auto space-y-5">
+                {GROUPS.map(group => (
+                    <div key={group.title}>
+                        {group.title && (
+                            <p className="px-3.5 mb-1.5 text-xs font-semibold text-muted-foreground">{group.title}</p>
+                        )}
+                        <ul className="space-y-1">
+                            {group.items.map(({ id, label, icon: Icon }) => (
+                                <li key={id}>
+                                    <a
+                                        href={pathFor(id)}
+                                        aria-current={activeTab === id ? 'page' : undefined}
+                                        onClick={event => {
+                                            if (event.metaKey || event.ctrlKey) return;
+                                            event.preventDefault();
+                                            onTabChange(id);
+                                        }}
+                                        className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                                            activeTab === id
+                                                ? 'bg-primary text-primary-foreground shadow-sm'
+                                                : 'text-muted-foreground hover:text-foreground hover:bg-secondary/80'
+                                        }`}
+                                    >
+                                        <Icon size={20} />
+                                        {label}
+                                    </a>
+                                </li>
+                            ))}
+                        </ul>
                     </div>
-                    <span>FinancIAs</span>
-                </h1>
-            </div>
-
-            <nav className="flex-1 p-3.5 space-y-1 overflow-y-auto">
-                {menuItems.map((item) => (
-                    <button
-                        key={item.id}
-                        onClick={() => onTabChange(item.id)}
-                        className={`
-              w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition-all duration-200
-              font-medium text-sm
-              ${activeTab === item.id
-                                ? 'bg-primary text-primary-foreground shadow-sm'
-                                : 'text-muted-foreground hover:text-foreground hover:bg-secondary/80'
-                            }
-            `}
-                    >
-                        <span className={activeTab === item.id ? 'text-primary-foreground' : 'text-muted-foreground'}>
-                            {item.icon}
-                        </span>
-                        <span>{item.label}</span>
-                    </button>
                 ))}
             </nav>
-
-            <div className="p-3.5 border-t border-border/60 space-y-1">
-                <a
-                    href="http://localhost:8000/admin/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-all text-sm font-medium"
-                >
-                    <Settings size={18} />
-                    Admin
-                </a>
+            <div className="p-3.5 border-t border-border/60">
                 <button
                     onClick={onLogout}
-                    className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-destructive hover:bg-destructive/10 transition-all text-sm font-medium"
+                    className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-destructive hover:bg-destructive/10 text-sm font-medium"
                 >
                     <LogOut size={18} />
-                    Cerrar Sesión
+                    Cerrar sesión
                 </button>
             </div>
+        </>
+    );
+}
+
+export function Sidebar(props: SidebarProps) {
+    return (
+        <aside className="hidden lg:flex w-64 h-screen fixed left-0 top-0 bg-card border-r border-border flex-col z-40">
+            <div className="h-16 px-6 flex items-center gap-2.5 border-b border-border/60">
+                <img src="/logo.png" alt="" className="w-8 h-8 object-contain" />
+                <span className="text-xl font-bold text-foreground">FinancIAs</span>
+            </div>
+            <NavigationMenu {...props} />
         </aside>
     );
 }

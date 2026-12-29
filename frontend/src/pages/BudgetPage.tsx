@@ -1,450 +1,206 @@
-import { useState, useEffect, useMemo } from 'react';
-import { Card } from '../components/ui/Card';
-import { Loader2, Sparkles, Save, ChevronDown, ChevronRight, Check, AlertTriangle } from 'lucide-react';
-import { getCategories, getBudgets, saveBudgets, getBudgetComparison, getBudgetAdvice } from '../services/api';
-import type { Category, Budget, BudgetComparison, BudgetComparisonResponse } from '../services/api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Copy, Loader2, Sparkles } from 'lucide-react';
+import { useBudgetComparison } from '../hooks/useBudgetComparison';
+import { currentMonth, formatMoney, formatMonth, parseAmount } from '../lib/format';
+import { errorMessage, notify, notifyError } from '../lib/notify';
+import { getBudgetAdvice, getBudgets, saveBudgets, type BudgetComparison, type Transaction } from '../services/api';
 import { CategoryBadge } from '../components/CategoryBadge';
+import { RichText } from '../components/RichText';
+import { Button } from '../components/ui/Button';
+import { Card } from '../components/ui/Card';
+import { PageHeader } from '../components/ui/PageHeader';
 
-export function BudgetPage() {
-    const [categories, setCategories] = useState<Category[]>([]);
-    const [budgets, setBudgets] = useState<{ [categoryId: number]: number }>({});
-    const [comparison, setComparison] = useState<BudgetComparison[]>([]);
-    const [compResponse, setCompResponse] = useState<BudgetComparisonResponse | null>(null);
-    const [expandedCategories, setExpandedCategories] = useState<{ [id: number]: boolean }>({});
-    const [selectedMonth, setSelectedMonth] = useState(() => {
-        const now = new Date();
-        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-    });
-    const [loading, setLoading] = useState(true);
+function shiftMonth(month: string, by: number): string {
+    const [year, m] = month.split('-').map(Number);
+    const date = new Date(year, m - 1 + by, 1);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+const asText = (amount: number) => amount ? String(amount).replace('.', ',') : '';
+
+export function BudgetPage({ transactions }: { transactions: Transaction[] }) {
+    const [month, setMonth] = useState(currentMonth);
+    const { data, reload } = useBudgetComparison(month, transactions);
+    /** Solo lo que el usuario ha escrito y aún no ha guardado. */
+    const [draft, setDraft] = useState<Record<number, string>>({});
     const [saving, setSaving] = useState(false);
-    const [gettingAdvice, setGettingAdvice] = useState(false);
     const [advice, setAdvice] = useState('');
-    const [saveMessage, setSaveMessage] = useState('');
-    const [showMonthPicker, setShowMonthPicker] = useState(false);
+    const [advising, setAdvising] = useState(false);
 
-    // Generate months for picker (last 6 months + next 3 months)
-    const availableMonths = useMemo(() => {
-        const months = [];
-        const now = new Date();
-        for (let i = -3; i <= 6; i++) {
-            const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-            months.push({
-                value: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`,
-                label: d.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' })
-            });
+    const saved = useMemo(() => {
+        const map: Record<number, number> = {};
+        for (const root of data?.comparison ?? []) {
+            map[root.category_id] = root.direct_budgeted ?? 0;
+            for (const child of root.subcategories ?? []) map[child.category_id] = child.budgeted;
         }
-        return months;
+        return map;
+    }, [data]);
+    const changes = Object.entries(draft).filter(([id, text]) => (parseAmount(text) ?? 0) !== (saved[Number(id)] ?? 0));
+    const invalid = Object.values(draft).some(text => text.trim() !== '' && parseAmount(text) === null);
+    const dirty = changes.length > 0 || invalid;
+
+    const goTo = (next: string) => {
+        if (dirty && !window.confirm('Tienes cambios sin guardar. ¿Quieres descartarlos?')) return;
+        setDraft({});
+        setAdvice('');
+        setMonth(next);
+    };
+
+    // Aviso del navegador al cerrar con cambios sin guardar.
+    const dirtyRef = useRef(dirty);
+    useEffect(() => { dirtyRef.current = dirty; });
+    useEffect(() => {
+        const warn = (event: BeforeUnloadEvent) => { if (dirtyRef.current) event.preventDefault(); };
+        window.addEventListener('beforeunload', warn);
+        return () => window.removeEventListener('beforeunload', warn);
     }, []);
 
-    useEffect(() => {
-        fetchData();
-    }, [selectedMonth]);
-
-    const fetchData = async () => {
-        setLoading(true);
-        try {
-            const [catsData, budgetsData, compData] = await Promise.all([
-                getCategories(),
-                getBudgets(selectedMonth),
-                getBudgetComparison(selectedMonth)
-            ]);
-
-            // Only expense categories
-            const expenseCategories = catsData.filter((c: Category) => !c.is_income);
-            setCategories(expenseCategories);
-
-            // Map budgets to object
-            const budgetMap: { [id: number]: number } = {};
-            budgetsData.forEach((b: Budget) => {
-                budgetMap[b.category] = parseFloat(b.amount);
-            });
-            setBudgets(budgetMap);
-
-            setCompResponse(compData);
-            setComparison(compData.comparison);
-        } catch (error) {
-            console.error('Error fetching data:', error);
-        }
-        setLoading(false);
-    };
-
-    const handleBudgetChange = (categoryId: number, value: string) => {
-        const amount = parseFloat(value) || 0;
-        setBudgets(prev => ({ ...prev, [categoryId]: amount }));
-    };
-
-    const toggleExpand = (categoryId: number) => {
-        setExpandedCategories(prev => ({ ...prev, [categoryId]: !prev[categoryId] }));
-    };
-
-    const handleSave = async () => {
+    const save = async () => {
         setSaving(true);
-        setSaveMessage('');
         try {
-            const budgetsToSave = Object.entries(budgets)
-                .filter(([_, amount]) => amount > 0)
-                .map(([categoryId, amount]) => ({
-                    category_id: parseInt(categoryId),
-                    amount
-                }));
-
-            await saveBudgets(budgetsToSave, selectedMonth);
-            setSaveMessage('✅ Presupuesto guardado correctamente');
-            // Refresh comparison data
-            const compData = await getBudgetComparison(selectedMonth);
-            setCompResponse(compData);
-            setComparison(compData.comparison);
+            await saveBudgets(changes.map(([id, text]) => ({ category_id: Number(id), amount: parseAmount(text) ?? 0 })), `${month}-01`);
+            await reload();
+            setDraft({});
+            notify('success', 'Presupuesto guardado.');
         } catch (error) {
-            setSaveMessage('❌ Error al guardar');
+            notifyError(error, 'No se ha podido guardar el presupuesto.');
+        } finally {
+            setSaving(false);
         }
-        setSaving(false);
-        setTimeout(() => setSaveMessage(''), 3000);
     };
 
-    const handleGetAdvice = async () => {
-        setGettingAdvice(true);
-        setAdvice('');
+    const copyPrevious = async () => {
         try {
-            const adviceText = await getBudgetAdvice(selectedMonth);
-            setAdvice(adviceText);
+            const previous = await getBudgets(`${shiftMonth(month, -1)}-01`);
+            if (previous.length === 0) return notify('info', `No hay presupuesto en ${formatMonth(shiftMonth(month, -1))}.`);
+            setDraft(Object.fromEntries(previous.map(b => [b.category, asText(Number(b.amount))])));
+            notify('info', 'Copiado. Revísalo y pulsa Guardar.');
         } catch (error) {
-            setAdvice('❌ Error al obtener consejos');
+            notifyError(error, 'No se ha podido copiar el presupuesto.');
         }
-        setGettingAdvice(false);
     };
 
-    const getComparisonForCategory = (categoryId: number) => {
-        return comparison.find(c => c.category_id === categoryId);
+    const askAdvice = async () => {
+        setAdvising(true);
+        try {
+            setAdvice(await getBudgetAdvice(`${month}-01`));
+        } catch (error) {
+            setAdvice(errorMessage(error, 'No se han podido generar los consejos.'));
+        } finally {
+            setAdvising(false);
+        }
     };
 
-    const formatMonth = (monthStr: string) => {
-        const date = new Date(monthStr);
-        return date.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
-    };
-
-    // Separar categorías raíz y subcategorías
-    const { rootCategories, subcategoriesByParent } = useMemo(() => {
-        const roots: Category[] = [];
-        const subMap: { [parentId: number]: Category[] } = {};
-
-        categories.forEach(cat => {
-            if (cat.parent) {
-                if (!subMap[cat.parent]) subMap[cat.parent] = [];
-                subMap[cat.parent].push(cat);
-            } else {
-                roots.push(cat);
-            }
-        });
-
-        return { rootCategories: roots, subcategoriesByParent: subMap };
-    }, [categories]);
-
-    // Resumen Global: si compResponse está disponible se usan sus totales sin duplicidad
-    const totalBudgeted = compResponse ? compResponse.total_budgeted : rootCategories.reduce((sum, root) => {
-        const subs = subcategoriesByParent[root.id] || [];
-        const rootBudget = budgets[root.id] || 0;
-        const subsBudget = subs.reduce((s, sub) => s + (budgets[sub.id] || 0), 0);
-        return sum + (rootBudget > 0 ? rootBudget : subsBudget);
-    }, 0);
-
-    const totalSpent = compResponse ? compResponse.total_spent : comparison.reduce((sum, c) => sum + c.spent, 0);
-
-    if (loading) {
-        return (
-            <div className="flex items-center justify-center h-64">
-                <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
-            </div>
-        );
-    }
+    const left = data ? data.total_budgeted - data.total_spent : 0;
+    const input = (id: number, name: string, placeholder = '0') => (
+        <span className="relative shrink-0">
+            <input
+                inputMode="decimal"
+                aria-label={`Presupuesto de ${name}`}
+                aria-invalid={Boolean(draft[id]?.trim()) && parseAmount(draft[id]) === null}
+                placeholder={placeholder}
+                value={draft[id] ?? asText(saved[id] ?? 0)}
+                onChange={event => setDraft(current => ({ ...current, [id]: event.target.value }))}
+                className="w-28 bg-background border border-border rounded-xl pl-3 pr-7 py-2 text-right text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-primary aria-[invalid=true]:border-destructive"
+            />
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">€</span>
+        </span>
+    );
 
     return (
-        <div className="space-y-8">
-            {/* Header */}
-            <div className="flex justify-between items-center flex-wrap gap-4">
-                <div>
-                    <h2 className="text-3xl font-sans font-bold text-foreground mb-1 tracking-tight">💰 Presupuesto Mensual</h2>
-                    <p className="text-muted-foreground font-medium mt-1">Define cuánto planeas gastar en cada categoría con desglose en árbol</p>
+        <div>
+            <PageHeader title="Presupuesto" description="Pon un límite mensual a las categorías que quieras controlar">
+                <div className="flex items-center bg-card border border-border rounded-xl">
+                    <button onClick={() => goTo(shiftMonth(month, -1))} aria-label="Mes anterior" className="p-2.5"><ChevronLeft size={18} /></button>
+                    <span className="min-w-40 text-center text-sm font-semibold" aria-live="polite">{formatMonth(month)}</span>
+                    <button onClick={() => goTo(shiftMonth(month, 1))} aria-label="Mes siguiente" className="p-2.5"><ChevronRight size={18} /></button>
                 </div>
+                <Button onClick={() => void save()} loading={saving} disabled={!dirty || invalid}>Guardar</Button>
+            </PageHeader>
 
-                <div className="flex items-center gap-3">
-                    {/* Month Selector */}
-                    <div className="relative">
-                        <button
-                            onClick={() => setShowMonthPicker(!showMonthPicker)}
-                            className="flex items-center gap-2 px-4 py-2 bg-background border border-border rounded-xl text-foreground hover:bg-secondary transition-all shadow-sm font-medium text-sm"
-                        >
-                            <span className="capitalize">{formatMonth(selectedMonth)}</span>
-                            <ChevronDown size={16} />
-                        </button>
-
-                        {showMonthPicker && (
-                            <div className="absolute right-0 mt-2 w-48 glass-card border border-border/80 rounded-xl shadow-lg z-20 max-h-64 overflow-y-auto overflow-hidden">
-                                {availableMonths.map(m => (
-                                    <button
-                                        key={m.value}
-                                        onClick={() => {
-                                            setSelectedMonth(m.value);
-                                            setShowMonthPicker(false);
-                                        }}
-                                        className={`w-full text-left px-4 py-2.5 hover:bg-secondary capitalize text-sm transition-colors ${selectedMonth === m.value ? 'text-primary bg-primary/10 font-medium' : 'text-muted-foreground'
-                                            }`}
-                                    >
-                                        {m.label}
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Save Button */}
-                    <button
-                        onClick={handleSave}
-                        disabled={saving}
-                        className="flex items-center gap-2 px-5 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-xl text-white font-medium transition-all shadow-sm disabled:opacity-50"
-                    >
-                        {saving ? <Loader2 className="w-5 h-5 animate-spin" /> : <Save size={18} />}
-                        Guardar
-                    </button>
-                </div>
-            </div>
-
-            {saveMessage && (
-                <div className="text-center text-sm py-2 font-medium text-income">{saveMessage}</div>
-            )}
-
-            {/* Summary Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <Card>
-                    <div className="text-center py-4">
-                        <p className="text-muted-foreground font-semibold text-xs mb-1 uppercase tracking-wider">Presupuesto Total</p>
-                        <p className="text-2xl font-sans font-bold text-foreground tracking-tight">{totalBudgeted.toFixed(2)} €</p>
-                    </div>
-                </Card>
-                <Card>
-                    <div className="text-center py-4">
-                        <p className="text-muted-foreground font-semibold text-xs mb-1 uppercase tracking-wider">Gastado</p>
-                        <p className="text-2xl font-sans font-bold text-expense tracking-tight">{totalSpent.toFixed(2)} €</p>
-                    </div>
-                </Card>
-                <Card>
-                    <div className="text-center py-4">
-                        <p className="text-muted-foreground font-semibold text-xs mb-1 uppercase tracking-wider">Diferencia</p>
-                        <p className={`text-2xl font-sans font-bold tracking-tight ${totalBudgeted - totalSpent >= 0 ? 'text-income' : 'text-expense'}`}>
-                            {(totalBudgeted - totalSpent).toFixed(2)} €
-                        </p>
-                    </div>
-                </Card>
-            </div>
-
-            {/* Budget Form - Árbol de categorías */}
-            <Card>
-                <div className="p-2">
-                    <h3 className="text-lg font-sans tracking-tight font-semibold text-foreground mb-4 px-2">Presupuesto por Categoría (Árbol y Rollup)</h3>
-
-                    <div className="space-y-4">
-                        {rootCategories.map(root => {
-                            const subs = subcategoriesByParent[root.id] || [];
-                            const hasSubs = subs.length > 0;
-                            const isExpanded = !!expandedCategories[root.id];
-
-                            const comp = getComparisonForCategory(root.id);
-                            const directBudget = budgets[root.id] || 0;
-                            const childrenBudgetSum = subs.reduce((sum, s) => sum + (budgets[s.id] || 0), 0);
-                            const effectiveBudget = directBudget > 0 ? directBudget : childrenBudgetSum;
-
-                            // Gasto consolidado que incluye subcategorías
-                            const spent = comp?.spent || 0;
-                            const isOver = effectiveBudget > 0 && spent > effectiveBudget;
-                            const percentage = effectiveBudget > 0 ? Math.min((spent / effectiveBudget) * 100, 100) : 0;
-
-                            return (
-                                <div
-                                    key={root.id}
-                                    className={`rounded-2xl border transition-all ${isOver ? 'border-red-500/30 bg-red-500/5' : 'border-border/80 bg-secondary/20'}`}
-                                >
-                                    {/* Fila Padre */}
-                                    <div className="p-4 flex items-center gap-4">
-                                        {/* Category Icon */}
-                                        <CategoryBadge
-                                            categoryName={root.name}
-                                            categoryColor={root.color}
-                                            categoryIcon={root.icon}
-                                            variant="icon-only"
-                                            size="md"
-                                        />
-
-                                        {/* Category info */}
-                                        <div className="flex-1 min-w-0">
-                                            <div className="flex items-center gap-2">
-                                                <p className="font-semibold text-foreground truncate">{root.name}</p>
-                                                {hasSubs && (
-                                                    <button
-                                                        onClick={() => toggleExpand(root.id)}
-                                                        className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-medium flex items-center gap-1 hover:bg-primary/20 transition-colors"
-                                                    >
-                                                        <span>{subs.length} subcategorías</span>
-                                                        <ChevronRight size={14} className={`transition-transform ${isExpanded ? 'rotate-90' : ''}`} />
-                                                    </button>
-                                                )}
-                                            </div>
-                                            {effectiveBudget > 0 && (
-                                                <div className="mt-2">
-                                                    <div className="h-1.5 bg-border/80 rounded-full overflow-hidden">
-                                                        <div
-                                                            className={`h-full rounded-full transition-all ${isOver ? 'bg-expense' : 'bg-primary'}`}
-                                                            style={{ width: `${percentage}%` }}
-                                                        />
-                                                    </div>
-                                                </div>
-                                            )}
-                                        </div>
-
-                                        {/* Budget input (Padre) */}
-                                        <div className="flex items-center gap-2">
-                                            <input
-                                                type="number"
-                                                value={directBudget || ''}
-                                                onChange={(e) => handleBudgetChange(root.id, e.target.value)}
-                                                placeholder={childrenBudgetSum > 0 ? `${childrenBudgetSum}` : '0'}
-                                                className="w-24 px-3 py-2 bg-background border border-border rounded-xl text-foreground text-right focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all shadow-sm text-sm"
-                                            />
-                                            <span className="text-muted-foreground font-medium">€</span>
-                                        </div>
-
-                                        {/* Spent Total */}
-                                        <div className="w-28 text-right">
-                                            <p className="text-xs text-muted-foreground uppercase tracking-wider font-semibold mb-1">
-                                                {hasSubs ? 'Total Consolidado' : 'Gastado'}
-                                            </p>
-                                            <p className={`font-semibold tracking-tight ${isOver ? 'text-expense' : 'text-foreground'}`}>
-                                                {spent.toFixed(2)} €
-                                            </p>
-                                        </div>
-
-                                        {/* Status icon */}
-                                        <div className="w-8">
-                                            {effectiveBudget > 0 && (
-                                                isOver ? (
-                                                    <AlertTriangle className="text-red-500" size={20} />
-                                                ) : (
-                                                    <Check className="text-emerald-500" size={20} />
-                                                )
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    {/* Subcategorías Anidadas (Árbol) */}
-                                    {hasSubs && isExpanded && (
-                                        <div className="px-4 pb-4 pt-1 border-t border-border/40 bg-secondary/30 rounded-b-2xl space-y-2">
-                                            <div className="pt-2 pb-1 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                                                Desglose de Subcategorías
-                                            </div>
-
-                                            {subs.map(sub => {
-                                                const subComp = getComparisonForCategory(sub.id) ||
-                                                    comp?.subcategories?.find(s => s.category_id === sub.id);
-                                                const subBudget = budgets[sub.id] || 0;
-                                                const subSpent = subComp?.spent || 0;
-                                                const subPctOfParent = spent > 0 ? (subSpent / spent) * 100 : 0;
-                                                const subIsOver = subBudget > 0 && subSpent > subBudget;
-
-                                                return (
-                                                    <div
-                                                        key={sub.id}
-                                                        className="flex items-center gap-4 py-2 px-3 rounded-xl bg-background/80 border border-border/50 hover:bg-background transition-colors"
-                                                    >
-                                                        <span className="text-muted-foreground font-mono pl-2">└</span>
-
-                                                        <CategoryBadge
-                                                            categoryName={sub.name}
-                                                            categoryColor={sub.color}
-                                                            categoryIcon={sub.icon}
-                                                            variant="icon-only"
-                                                            size="sm"
-                                                        />
-
-                                                        <div className="flex-1 min-w-0">
-                                                            <div className="flex items-center gap-2">
-                                                                <p className="text-sm font-medium text-foreground truncate">{sub.name}</p>
-                                                                <span className="text-xs text-muted-foreground font-normal">
-                                                                    ({subPctOfParent.toFixed(0)}% del total)
-                                                                </span>
-                                                            </div>
-                                                        </div>
-
-                                                        {/* Subcategory budget input */}
-                                                        <div className="flex items-center gap-2">
-                                                            <input
-                                                                type="number"
-                                                                value={subBudget || ''}
-                                                                onChange={(e) => handleBudgetChange(sub.id, e.target.value)}
-                                                                placeholder="0"
-                                                                className="w-20 px-2.5 py-1.5 bg-background border border-border rounded-lg text-foreground text-right focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all shadow-sm text-xs"
-                                                            />
-                                                            <span className="text-muted-foreground text-xs font-medium">€</span>
-                                                        </div>
-
-                                                        {/* Subcategory spent */}
-                                                        <div className="w-28 text-right">
-                                                            <p className={`text-sm font-medium tracking-tight ${subIsOver ? 'text-expense' : 'text-foreground'}`}>
-                                                                {subSpent.toFixed(2)} €
-                                                            </p>
-                                                        </div>
-
-                                                        <div className="w-8">
-                                                            {subBudget > 0 && (
-                                                                subIsOver ? (
-                                                                    <AlertTriangle className="text-red-500" size={16} />
-                                                                ) : (
-                                                                    <Check className="text-emerald-500" size={16} />
-                                                                )
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    )}
+            {!data ? <Loader2 className="w-8 h-8 mx-auto my-20 animate-spin text-primary" /> : (
+                <div className="space-y-6">
+                    <Card>
+                        <dl className="grid grid-cols-3 gap-4 text-center">
+                            {([['Presupuesto', data.total_budgeted, ''], ['Gastado', data.total_spent, ''], [left >= 0 ? 'Te quedan' : 'Te has pasado', Math.abs(left), data.total_budgeted === 0 ? '' : left >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive']] as const).map(([label, value, color]) => (
+                                <div key={label}>
+                                    <dt className="text-xs sm:text-sm text-muted-foreground mb-1">{label}</dt>
+                                    <dd className={`text-base sm:text-2xl font-bold tabular-nums ${color}`}>{formatMoney(value)}</dd>
                                 </div>
-                            );
-                        })}
-                    </div>
-                </div>
-            </Card>
+                            ))}
+                        </dl>
+                    </Card>
 
-            {/* AI Advice Section */}
-            <Card>
-                <div className="p-2">
-                    <div className="flex justify-between items-center mb-4">
-                        <h3 className="text-lg font-sans tracking-tight font-semibold text-foreground flex items-center gap-2">
-                            <Sparkles className="text-primary" size={20} />
-                            Consejos IA
-                        </h3>
-                        <button
-                            onClick={handleGetAdvice}
-                            disabled={gettingAdvice}
-                            className="flex items-center gap-2 px-4 py-2 bg-primary hover:bg-primary/90 rounded-xl text-primary-foreground text-sm font-medium transition-all disabled:opacity-50 shadow-sm"
-                        >
-                            {gettingAdvice ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                            ) : (
-                                <Sparkles size={16} />
-                            )}
-                            {gettingAdvice ? 'Analizando...' : 'Obtener Consejos'}
-                        </button>
-                    </div>
+                    {data.total_budgeted === 0 && Object.keys(draft).length === 0 && (
+                        <Button variant="outline" icon={<Copy size={16} />} onClick={() => void copyPrevious()}>Copiar el del mes anterior</Button>
+                    )}
 
-                    {advice ? (
-                        <div className="p-4 bg-secondary/50 border border-border/80 rounded-2xl">
-                            <p className="text-foreground whitespace-pre-wrap leading-relaxed">{advice}</p>
+                    <ul className="space-y-3">
+                        {data.comparison.map(root => <BudgetRow key={root.category_id} root={root} input={input} />)}
+                    </ul>
+                    {data.uncategorized_spent > 0 && (
+                        <p className="text-sm text-muted-foreground">El total gastado incluye {formatMoney(data.uncategorized_spent)} sin categoría.</p>
+                    )}
+
+                    <Card>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                                <h2 className="font-semibold text-lg">Consejos</h2>
+                                <p className="text-sm text-muted-foreground">Dónde te estás pasando y cómo ajustarlo</p>
+                            </div>
+                            <Button variant="outline" icon={<Sparkles size={16} />} loading={advising} onClick={() => void askAdvice()}>Pedir consejo</Button>
                         </div>
-                    ) : (
-                        <p className="text-muted-foreground text-center py-8 font-medium">
-                            Haz clic en "Obtener Consejos" para recibir recomendaciones personalizadas sobre cómo reducir tus gastos.
-                        </p>
+                        {advice && <p className="mt-4 whitespace-pre-wrap text-sm leading-relaxed"><RichText text={advice} /></p>}
+                    </Card>
+                </div>
+            )}
+        </div>
+    );
+}
+
+function BudgetRow({ root, input }: { root: BudgetComparison; input: (id: number, name: string, placeholder?: string) => React.ReactNode }) {
+    const [open, setOpen] = useState(false);
+    const children = root.subcategories ?? [];
+    const over = root.budgeted > 0 && root.spent > root.budgeted;
+
+    return (
+        <li className={`bg-card border rounded-2xl ${over ? 'border-destructive/40' : 'border-border'}`}>
+            <div className="flex items-center gap-3 p-4">
+                <CategoryBadge categoryName={root.category_name} categoryColor={root.category_color} categoryIcon={root.category_icon} variant="icon-only" size="md" />
+                <div className="flex-1 min-w-0">
+                    <p className="font-semibold text-sm truncate">{root.category_name}</p>
+                    <p className={`text-xs tabular-nums ${over ? 'text-destructive font-semibold' : 'text-muted-foreground'}`}>
+                        {formatMoney(root.spent)} gastados{over && ` · ${formatMoney(root.spent - root.budgeted)} de más`}
+                    </p>
+                </div>
+                {input(root.category_id, root.category_name, root.children_budgeted ? asText(root.children_budgeted) : '0')}
+            </div>
+            {root.budgeted > 0 && (
+                <div className="mx-4 mb-4 h-2 rounded-full bg-secondary overflow-hidden" role="progressbar" aria-valuenow={Math.round(root.percentage)} aria-valuemin={0} aria-valuemax={100} aria-label={`${root.category_name}: ${Math.round(root.percentage)} % gastado`}>
+                    <div className={`h-full ${over ? 'bg-destructive' : 'bg-primary'}`} style={{ width: `${Math.min(root.percentage, 100)}%` }} />
+                </div>
+            )}
+            {children.length > 0 && (
+                <div className="border-t border-border/60">
+                    <button onClick={() => setOpen(!open)} aria-expanded={open} className="w-full flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-primary">
+                        <ChevronRight size={14} className={`transition-transform ${open ? 'rotate-90' : ''}`} />
+                        {children.length} {children.length === 1 ? 'subcategoría' : 'subcategorías'}
+                    </button>
+                    {open && (
+                        <ul className="px-4 pb-4 space-y-3">
+                            {children.map(child => (
+                                <li key={child.category_id} className="flex items-center gap-3">
+                                    <div className="flex-1 min-w-0">
+                                        <p className="text-sm font-medium truncate">{child.category_name}</p>
+                                        <p className={`text-xs tabular-nums ${child.budgeted > 0 && child.spent > child.budgeted ? 'text-destructive font-semibold' : 'text-muted-foreground'}`}>{formatMoney(child.spent)} gastados</p>
+                                    </div>
+                                    {input(child.category_id, child.category_name)}
+                                </li>
+                            ))}
+                        </ul>
                     )}
                 </div>
-            </Card>
-        </div>
+            )}
+        </li>
     );
 }

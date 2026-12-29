@@ -1,453 +1,277 @@
-import React, { useState, useEffect } from 'react';
-import { Card } from '../components/ui/Card';
-import { StatCard } from '../components/ui/StatCard';
+import { useEffect, useMemo, useState } from 'react';
+import { Download, FileSpreadsheet, Loader2, Plus, Trash2 } from 'lucide-react';
+import { formatDay, formatMoney, formatSigned } from '../lib/format';
+import { notify, notifyError } from '../lib/notify';
 import {
-    getTaxSummary, getTaxPresets, createTaxPreset, deleteTaxPreset,
-    exportTaxReport, updateTransaction
+    createTaxPreset, deleteTaxPreset, exportTaxReport, getTaxPresets, getTaxSummary,
+    type Category, type TaxPreset, type TaxSummaryResponse, type Transaction,
 } from '../services/api';
-import type { TaxSummaryResponse, TaxPreset } from '../services/api';
-import {
-    Calculator, FileSpreadsheet, Download, Heart, Home, Briefcase,
-    ShieldCheck, AlertCircle, CheckCircle2, Plus, Trash2, ExternalLink,
-    FileText, Tag, Loader2, RefreshCw, X, Eye
-} from 'lucide-react';
+import { loadCategories } from '../services/syncService';
+import { CategorySelect } from '../components/CategorySelect';
+import { Button } from '../components/ui/Button';
+import { Card } from '../components/ui/Card';
+import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
 
-export const TaxPage: React.FC = () => {
-    const currentYear = new Date().getFullYear();
-    const [selectedYear, setSelectedYear] = useState<number>(() => {
-        const now = new Date();
-        return now.getMonth() < 6 ? currentYear - 1 : currentYear;
-    });
+const INPUT = 'w-full bg-background border border-border rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary';
 
+interface PresetFilters {
+    is_income?: boolean;
+    categories?: string[];
+    aeat_codes?: string[];
+    category_id?: number;
+    category?: string;
+    type?: string;
+    has_document?: boolean;
+    is_tax_deductible?: boolean;
+    min_amount?: number;
+    max_amount?: number;
+}
+
+/** Movimientos de un preset. Los oficiales se guían por el código AEAT o el nombre de la categoría. */
+function matches(t: Transaction, preset: TaxPreset, categories: Map<number, Category & { aeat_code?: string | null }>): boolean {
+    if (t.type === 'transfer') return false;
+    const f = preset.filters as PresetFilters;
+    const category = t.category ? categories.get(t.category) : undefined;
+    if (preset.is_system_preset) {
+        if (f.is_income !== undefined && (t.type === 'income') !== f.is_income) return false;
+        const names = [t.category_name, t.parent_category_name].filter(Boolean).map(n => n!.toLowerCase());
+        const wanted = (f.categories ?? []).map(n => n.toLowerCase());
+        return names.some(n => wanted.some(w => n === w || n.startsWith(`${w} `)))
+            || Boolean(category?.aeat_code && f.aeat_codes?.includes(category.aeat_code));
+    }
+    const amount = Math.abs(Number(t.amount));
+    return (f.category_id === undefined || t.category === f.category_id || category?.parent === f.category_id)
+        && (f.category === undefined || t.category_name === f.category)
+        && (f.type === undefined || t.type === f.type)
+        && (f.has_document === undefined || t.has_document === f.has_document)
+        && (!f.is_tax_deductible || t.is_tax_deductible)
+        && (f.min_amount === undefined || amount >= f.min_amount)
+        && (f.max_amount === undefined || amount <= f.max_amount);
+}
+
+export function TaxPage({ transactions }: { transactions: Transaction[] }) {
+    const thisYear = new Date().getFullYear();
+    // Hasta julio se está declarando el ejercicio anterior.
+    const [year, setYear] = useState(new Date().getMonth() < 6 ? thisYear - 1 : thisYear);
     const [summary, setSummary] = useState<TaxSummaryResponse | null>(null);
+    const [failed, setFailed] = useState(false);
     const [presets, setPresets] = useState<TaxPreset[]>([]);
-    const [activePreset, setActivePreset] = useState<TaxPreset | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [exporting, setExporting] = useState(false);
-
-    // Modal nuevo preset
-    const [showNewPresetModal, setShowNewPresetModal] = useState(false);
-    const [newPresetName, setNewPresetName] = useState('');
-    const [newPresetAeatBox, setNewPresetAeatBox] = useState('');
-
-    // Modal visor documento
-    const [previewDocUrl, setPreviewDocUrl] = useState<string | null>(null);
-    const [previewDocTitle, setPreviewDocTitle] = useState<string>('');
-
-    const fetchData = async () => {
-        setLoading(true);
-        try {
-            const [summaryData, presetsData] = await Promise.all([
-                getTaxSummary(selectedYear),
-                getTaxPresets()
-            ]);
-            setSummary(summaryData);
-            setPresets(presetsData);
-        } catch (err) {
-            console.error('Error cargando datos fiscales:', err);
-        } finally {
-            setLoading(false);
-        }
-    };
+    const [selected, setSelected] = useState<TaxPreset | null>(null);
+    const [categories, setCategories] = useState<Category[]>([]);
+    const [creating, setCreating] = useState(false);
+    const [exporting, setExporting] = useState<'xlsx' | 'csv' | null>(null);
 
     useEffect(() => {
-        fetchData();
-    }, [selectedYear]);
+        let active = true;
+        getTaxSummary(year)
+            .then(data => { if (active) { setSummary(data); setFailed(false); } })
+            .catch(error => { if (active) { setFailed(true); notifyError(error, 'No se ha podido cargar el resumen fiscal.'); } });
+        return () => { active = false; };
+    }, [year, transactions]);
 
-    const handleExportExcel = async () => {
-        setExporting(true);
+    useEffect(() => {
+        getTaxPresets().then(setPresets).catch(e => notifyError(e, 'No se han podido cargar los apartados.'));
+        loadCategories().then(setCategories).catch(() => { /* el selector queda vacío */ });
+    }, []);
+
+    const years = useMemo(() => {
+        const all = new Set(transactions.map(t => t.effective_tax_year));
+        all.add(thisYear).add(thisYear - 1);
+        return [...all].sort((a, b) => b - a);
+    }, [transactions, thisYear]);
+
+    const byId = useMemo(() => new Map(categories.map(c => [c.id, c])), [categories]);
+    const ofYear = useMemo(() => transactions.filter(t => t.effective_tax_year === year), [transactions, year]);
+    const listed = selected ? ofYear.filter(t => matches(t, selected, byId)) : [];
+
+    const download = async (format: 'xlsx' | 'csv') => {
+        setExporting(format);
         try {
-            await exportTaxReport(selectedYear, 'xlsx');
-        } catch (err) {
-            console.error('Error exportando Excel:', err);
-            alert('Error al generar el archivo Excel');
+            await exportTaxReport(year, format);
+        } catch (error) {
+            notifyError(error, 'No se ha podido generar el archivo.');
         } finally {
-            setExporting(false);
+            setExporting(null);
         }
     };
 
-    const handleExportCsv = async () => {
+    const removePreset = async (preset: TaxPreset) => {
+        if (!window.confirm(`¿Eliminar «${preset.name}»? Los movimientos no se borran.`)) return;
         try {
-            await exportTaxReport(selectedYear, 'csv');
-        } catch (err) {
-            console.error('Error exportando CSV:', err);
-            alert('Error al exportar CSV');
+            await deleteTaxPreset(preset.id);
+            setPresets(current => current.filter(p => p.id !== preset.id));
+            setSelected(null);
+        } catch (error) {
+            notifyError(error, 'No se ha podido eliminar.');
         }
     };
 
-    const handleCreatePreset = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!newPresetName.trim()) return;
-
-        try {
-            await createTaxPreset({
-                name: newPresetName,
-                aeat_box: newPresetAeatBox,
-                filters: { is_tax_deductible: true }
-            });
-            setShowNewPresetModal(false);
-            setNewPresetName('');
-            setNewPresetAeatBox('');
-            const updated = await getTaxPresets();
-            setPresets(updated);
-        } catch (err) {
-            console.error('Error creando preset:', err);
-            alert('Error al guardar el preset');
-        }
-    };
-
-    const handleDeletePreset = async (presetId: number, e: React.MouseEvent) => {
-        e.stopPropagation();
-        if (!confirm('¿Deseas eliminar este preset personalizado?')) return;
-        try {
-            await deleteTaxPreset(presetId);
-            setPresets(presets.filter(p => p.id !== presetId));
-            if (activePreset?.id === presetId) setActivePreset(null);
-        } catch (err) {
-            console.error('Error eliminando preset:', err);
-        }
-    };
-
-    const metrics = summary?.metrics;
-    const coverage = metrics?.document_coverage_percentage ?? 0;
+    const metrics = summary?.tax_year === year ? summary.metrics : null;
 
     return (
-        <div className="space-y-8 animate-in fade-in duration-300">
-            {/* Header */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-2 border-b border-border/60">
-                <div>
-                    <h1 className="text-3xl font-sans font-bold text-foreground tracking-tight flex items-center gap-3">
-                        <div className="p-2 bg-primary/10 rounded-xl text-primary border border-primary/20">
-                            <Calculator size={26} />
-                        </div>
-                        Declaración de la Renta (IRPF)
-                    </h1>
-                    <p className="text-muted-foreground mt-1 text-sm">
-                        Optimización fiscal para particulares con casillas oficiales de la AEAT y control de justificantes.
+        <div>
+            <PageHeader title="Renta (IRPF)" description="Reúne lo que necesitas para la declaración">
+                <select aria-label="Ejercicio" value={year} onChange={e => setYear(Number(e.target.value))} className="bg-card border border-border rounded-xl px-3.5 py-2 text-sm font-semibold">
+                    {years.map(y => <option key={y} value={y}>Ejercicio {y}</option>)}
+                </select>
+                <Button variant="outline" icon={<FileSpreadsheet size={16} />} loading={exporting === 'xlsx'} disabled={exporting !== null} onClick={() => void download('xlsx')}>Excel</Button>
+                <Button variant="outline" icon={<Download size={16} />} loading={exporting === 'csv'} disabled={exporting !== null} onClick={() => void download('csv')}>CSV</Button>
+            </PageHeader>
+
+            {!metrics ? (
+                failed
+                    ? <p className="py-20 text-center text-muted-foreground">No se ha podido cargar el ejercicio {year}.</p>
+                    : <Loader2 className="w-8 h-8 mx-auto my-20 animate-spin text-primary" />
+            ) : (
+                <div className="space-y-8">
+                    <p className="text-sm text-muted-foreground">
+                        Los cálculos son orientativos y dependen de cómo hayas categorizado los movimientos. Los ingresos son lo que
+                        llegó a tu cuenta, no el bruto de tu certificado. Contrasta siempre con el borrador de la Agencia Tributaria.
                     </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                    {/* Selector de Ejercicio */}
-                    <div className="flex items-center gap-2 bg-card border border-border px-3 py-1.5 rounded-xl shadow-sm">
-                        <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Ejercicio:</span>
-                        <select
-                            value={selectedYear}
-                            onChange={(e) => setSelectedYear(Number(e.target.value))}
-                            className="bg-transparent text-foreground font-bold text-sm focus:outline-none cursor-pointer"
-                        >
-                            {[currentYear, currentYear - 1, currentYear - 2, currentYear - 3].map(y => (
-                                <option key={y} value={y} className="bg-card text-foreground">{y}</option>
-                            ))}
-                        </select>
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                        <Figure label="Nóminas recibidas" value={formatMoney(metrics.work_income)} />
+                        <Figure label="Donativos" value={formatMoney(metrics.donations_base)} note={`Deducción estimada: ${formatMoney(metrics.donations_deduction)}`} />
+                        <Figure label="Hipoteca (anterior a 2013)" value={formatMoney(metrics.mortgage_base)} note={`Deducción estimada: ${formatMoney(metrics.mortgage_deduction)}`} />
+                        <Figure label="Con factura" value={`${metrics.document_coverage_percentage.toLocaleString('es-ES')} %`} note={`${metrics.total_with_document} de ${metrics.total_transactions} movimientos`} />
                     </div>
 
-                    {/* Botones de Exportación */}
-                    <button
-                        onClick={handleExportExcel}
-                        disabled={exporting || loading}
-                        className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-sm rounded-xl transition-all shadow-sm disabled:opacity-50"
-                        title="Descargar informe completo por casillas AEAT en Excel"
-                    >
-                        {exporting ? <Loader2 size={16} className="animate-spin" /> : <FileSpreadsheet size={16} />}
-                        <span>Exportar Excel (.xlsx)</span>
-                    </button>
-
-                    <button
-                        onClick={handleExportCsv}
-                        disabled={loading}
-                        className="flex items-center gap-2 px-3 py-2 bg-secondary hover:bg-secondary/80 text-foreground font-medium text-sm rounded-xl transition-all border border-border"
-                        title="Exportar archivo CSV estructurado"
-                    >
-                        <Download size={15} />
-                        <span>CSV</span>
-                    </button>
-                </div>
-            </div>
-
-            {loading ? (
-                <div className="h-64 flex items-center justify-center text-primary">
-                    <Loader2 className="animate-spin w-10 h-10" />
-                </div>
-            ) : metrics ? (
-                <>
-                    {/* Metric Cards */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                        <StatCard
-                            title="Rendimientos del Trabajo"
-                            value={`${metrics.work_income.toLocaleString('es-ES', { minimumFractionDigits: 2 })} €`}
-                            description="Nóminas y retribuciones dinerarias"
-                            icon={<Briefcase size={22} className="text-blue-500" />}
-                        />
-
-                        <div className="glass-card border border-border/80 rounded-2xl p-5 shadow-sm space-y-2 relative overflow-hidden">
-                            <div className="flex items-center justify-between">
-                                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Donativos y ONG</span>
-                                <div className="p-2 bg-rose-500/10 rounded-xl text-rose-500">
-                                    <Heart size={20} />
-                                </div>
-                            </div>
-                            <div className="text-2xl font-sans font-bold text-foreground">
-                                {metrics.donations_base.toLocaleString('es-ES', { minimumFractionDigits: 2 })} €
-                            </div>
-                            <div className="flex items-center justify-between text-xs pt-1 border-t border-border/60">
-                                <span className="text-muted-foreground">Desgravación estimada:</span>
-                                <span className="font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md">
-                                    +{metrics.donations_deduction.toFixed(2)} €
-                                </span>
-                            </div>
+                    <section>
+                        <div className="flex items-center justify-between gap-3 mb-3">
+                            <h2 className="font-semibold text-lg">Apartados</h2>
+                            <Button size="sm" variant="outline" icon={<Plus size={14} />} onClick={() => setCreating(true)}>Nuevo apartado</Button>
                         </div>
-
-                        <div className="glass-card border border-border/80 rounded-2xl p-5 shadow-sm space-y-2 relative overflow-hidden">
-                            <div className="flex items-center justify-between">
-                                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Hipoteca (pre-2013)</span>
-                                <div className="p-2 bg-indigo-500/10 rounded-xl text-indigo-500">
-                                    <Home size={20} />
-                                </div>
-                            </div>
-                            <div className="text-2xl font-sans font-bold text-foreground">
-                                {metrics.mortgage_base.toLocaleString('es-ES', { minimumFractionDigits: 2 })} €
-                            </div>
-                            <div className="flex items-center justify-between text-xs pt-1 border-t border-border/60">
-                                <span className="text-muted-foreground">Deducción 15%:</span>
-                                <span className="font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md">
-                                    +{metrics.mortgage_deduction.toFixed(2)} €
-                                </span>
-                            </div>
-                        </div>
-
-                        {/* Semáforo Cobertura Documental */}
-                        <div className="glass-card border border-border/80 rounded-2xl p-5 shadow-sm space-y-2">
-                            <div className="flex items-center justify-between">
-                                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Cobertura Justificantes</span>
-                                <div className={`p-2 rounded-xl ${coverage >= 80 ? 'bg-emerald-500/10 text-emerald-500' : coverage >= 50 ? 'bg-amber-500/10 text-amber-500' : 'bg-rose-500/10 text-rose-500'}`}>
-                                    <ShieldCheck size={20} />
-                                </div>
-                            </div>
-                            <div className="flex items-baseline gap-2">
-                                <span className={`text-2xl font-sans font-bold ${coverage >= 80 ? 'text-emerald-500' : coverage >= 50 ? 'text-amber-500' : 'text-rose-500'}`}>
-                                    {coverage}%
-                                </span>
-                                <span className="text-xs text-muted-foreground">
-                                    ({metrics.total_with_document} de {metrics.total_transactions})
-                                </span>
-                            </div>
-                            <div className="w-full bg-secondary rounded-full h-2 overflow-hidden">
-                                <div
-                                    className={`h-full transition-all duration-500 ${coverage >= 80 ? 'bg-emerald-500' : coverage >= 50 ? 'bg-amber-500' : 'bg-rose-500'}`}
-                                    style={{ width: `${coverage}%` }}
-                                />
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* Presets de Casillas AEAT */}
-                    <div className="space-y-4">
-                        <div className="flex items-center justify-between">
-                            <div>
-                                <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
-                                    <Tag size={18} className="text-primary" />
-                                    Casillas Oficiales AEAT y Presets de Renta
-                                </h2>
-                                <p className="text-xs text-muted-foreground">
-                                    Selecciona una casilla para filtrar y revisar los movimientos asociados del ejercicio {selectedYear}.
-                                </p>
-                            </div>
-                            <button
-                                onClick={() => setShowNewPresetModal(true)}
-                                className="flex items-center gap-1.5 px-3 py-1.5 bg-primary/10 hover:bg-primary/20 text-primary rounded-xl text-xs font-medium border border-primary/20 transition-all"
-                            >
-                                <Plus size={14} />
-                                <span>Nuevo Preset</span>
-                            </button>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-                            <button
-                                onClick={() => setActivePreset(null)}
-                                className={`p-4 rounded-2xl border text-left transition-all ${
-                                    activePreset === null
-                                        ? 'bg-primary text-primary-foreground border-primary shadow-sm'
-                                        : 'bg-card border-border hover:border-primary/50 text-foreground'
-                                }`}
-                            >
-                                <span className="text-xs font-semibold uppercase tracking-wider block opacity-75">Vista Global</span>
-                                <span className="font-bold text-sm block mt-1">Todos los movimientos del año</span>
-                                <span className="text-xs mt-2 block opacity-80">{metrics.total_transactions} movimientos analizados</span>
-                            </button>
-
-                            {presets.map((preset) => {
-                                const isSelected = activePreset?.id === preset.id;
+                        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                            {presets.map(preset => {
+                                const found = ofYear.filter(t => matches(t, preset, byId));
+                                const total = found.reduce((sum, t) => sum + Math.abs(Number(t.amount)), 0);
+                                const on = selected?.id === preset.id;
                                 return (
-                                    <div
-                                        key={preset.id}
-                                        onClick={() => setActivePreset(isSelected ? null : preset)}
-                                        className={`p-4 rounded-2xl border text-left cursor-pointer relative group transition-all ${
-                                            isSelected
-                                                ? 'bg-primary text-primary-foreground border-primary shadow-sm'
-                                                : 'bg-card border-border hover:border-primary/50 text-foreground'
-                                        }`}
+                                    <button
+                                        key={preset.id} aria-pressed={on} onClick={() => setSelected(on ? null : preset)}
+                                        className={`p-4 rounded-2xl border text-left bg-card ${on ? 'border-primary ring-1 ring-primary' : 'border-border hover:border-primary/50'}`}
                                     >
-                                        <div className="flex items-start justify-between gap-2">
-                                            <span className={`text-[11px] font-semibold uppercase tracking-wider block line-clamp-1 ${isSelected ? 'text-primary-foreground/80' : 'text-primary'}`}>
-                                                {preset.aeat_box || 'Personalizado'}
-                                            </span>
-                                            {!preset.is_system_preset && (
-                                                <button
-                                                    onClick={(e) => handleDeletePreset(preset.id, e)}
-                                                    className="opacity-0 group-hover:opacity-100 p-1 hover:bg-destructive/20 text-destructive rounded-lg transition-all"
-                                                    title="Eliminar preset"
-                                                >
-                                                    <Trash2 size={13} />
-                                                </button>
-                                            )}
-                                        </div>
-                                        <span className="font-bold text-sm block mt-1 line-clamp-1">{preset.name}</span>
-                                        <div className="flex items-center gap-1.5 mt-2 text-xs opacity-75">
-                                            <span>{preset.is_system_preset ? 'Oficial AEAT' : 'Usuario'}</span>
-                                        </div>
-                                    </div>
+                                        <span className="block text-sm font-semibold">{preset.name}</span>
+                                        <span className="block text-xs text-muted-foreground mt-1">{preset.aeat_box || 'Apartado propio'}</span>
+                                        <span className="block text-sm font-bold tabular-nums mt-2">{formatMoney(total)} <span className="font-normal text-muted-foreground">· {found.length} mov.</span></span>
+                                    </button>
                                 );
                             })}
                         </div>
-                    </div>
+                    </section>
 
-                    {/* Desglose por Categorías / Casillas */}
-                    <Card title="Desglose por Categorías Fiscales">
+                    {selected && (
+                        <Card>
+                            <div className="flex items-center justify-between gap-3 mb-2">
+                                <h2 className="font-semibold text-lg">{selected.name}</h2>
+                                {!selected.is_system_preset && <Button size="sm" variant="danger" icon={<Trash2 size={14} />} onClick={() => void removePreset(selected)}>Eliminar</Button>}
+                            </div>
+                            {listed.length === 0 ? (
+                                <p className="py-6 text-sm text-muted-foreground">
+                                    No hay movimientos de {year}.{selected.is_system_preset && ` Se incluyen los de estas categorías: ${((selected.filters as PresetFilters).categories ?? []).join(', ')}.`}
+                                </p>
+                            ) : (
+                                <ul className="divide-y divide-border/60 max-h-96 overflow-y-auto">
+                                    {listed.map(t => (
+                                        <li key={t.id} className="flex items-center gap-4 py-2.5 text-sm">
+                                            <span className="w-24 shrink-0 text-muted-foreground">{formatDay(t.date)}</span>
+                                            <span className="flex-1 min-w-0 truncate font-medium">{t.description}</span>
+                                            <span className="font-semibold tabular-nums">{formatSigned(t)}</span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </Card>
+                    )}
+
+                    <Card>
+                        <h2 className="font-semibold text-lg mb-3">Por categoría</h2>
                         <div className="overflow-x-auto">
-                            <table className="w-full text-left text-sm">
-                                <thead>
-                                    <tr className="border-b border-border/60 text-muted-foreground text-xs uppercase tracking-wider">
-                                        <th className="pb-3 font-semibold">Categoría</th>
-                                        <th className="pb-3 font-semibold">Código AEAT</th>
-                                        <th className="pb-3 font-semibold text-center">Tipo</th>
-                                        <th className="pb-3 font-semibold text-center">¿Deducible IRPF?</th>
-                                        <th className="pb-3 font-semibold text-right">Importe Total</th>
-                                        <th className="pb-3 font-semibold text-center">Movimientos</th>
-                                        <th className="pb-3 font-semibold text-center">Facturas Adjuntas</th>
-                                    </tr>
+                            <table className="w-full text-sm">
+                                <thead className="text-left text-muted-foreground border-b border-border">
+                                    <tr>{['Categoría', 'Tipo', 'Deducible', 'Con factura', 'Importe'].map((h, i) => <th key={h} scope="col" className={`pb-2 pr-4 font-semibold ${i === 4 ? 'text-right pr-0' : ''}`}>{h}</th>)}</tr>
                                 </thead>
-                                <tbody className="divide-y divide-border/40">
-                                    {summary.categories_breakdown.map((cat, idx) => (
-                                        <tr key={idx} className="hover:bg-muted/30 transition-colors">
-                                            <td className="py-3 font-medium text-foreground flex items-center gap-2">
-                                                <span
-                                                    className="w-3 h-3 rounded-full flex-shrink-0"
-                                                    style={{ backgroundColor: cat.category_color }}
-                                                />
-                                                <span>{cat.category_name}</span>
+                                <tbody className="divide-y divide-border/60">
+                                    {summary!.categories_breakdown.map(c => (
+                                        <tr key={`${c.category_name}-${c.is_income}`}>
+                                            <td className="py-2.5 pr-4 font-medium whitespace-nowrap">
+                                                <span className="inline-block w-2.5 h-2.5 rounded-full mr-2" style={{ backgroundColor: c.category_color }} />{c.category_name}
                                             </td>
-                                            <td className="py-3 font-mono text-xs text-muted-foreground">
-                                                {cat.aeat_code ? (
-                                                    <span className="bg-primary/10 text-primary px-2 py-0.5 rounded-md font-semibold">
-                                                        {cat.aeat_code}
-                                                    </span>
-                                                ) : (
-                                                    '-'
-                                                )}
-                                            </td>
-                                            <td className="py-3 text-center">
-                                                <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                                                    cat.is_income
-                                                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                                                        : 'bg-primary/10 text-primary'
-                                                }`}>
-                                                    {cat.is_income ? 'Ingreso' : 'Gasto'}
-                                                </span>
-                                            </td>
-                                            <td className="py-3 text-center">
-                                                {cat.is_deductible ? (
-                                                    <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold text-xs">
-                                                        <CheckCircle2 size={14} /> Sí
-                                                    </span>
-                                                ) : (
-                                                    <span className="text-muted-foreground text-xs">No</span>
-                                                )}
-                                            </td>
-                                            <td className="py-3 text-right font-sans font-bold tabular-nums text-foreground">
-                                                {cat.total_amount.toLocaleString('es-ES', { minimumFractionDigits: 2 })} €
-                                            </td>
-                                            <td className="py-3 text-center text-muted-foreground">
-                                                {cat.count}
-                                            </td>
-                                            <td className="py-3 text-center">
-                                                <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                                                    cat.with_document_count === cat.count && cat.count > 0
-                                                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                                                        : cat.with_document_count > 0
-                                                        ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                                                        : 'bg-muted text-muted-foreground'
-                                                }`}>
-                                                    {cat.with_document_count} / {cat.count}
-                                                </span>
-                                            </td>
+                                            <td className="py-2.5 pr-4">{c.is_income ? 'Ingreso' : 'Gasto'}</td>
+                                            <td className="py-2.5 pr-4">{c.is_deductible ? 'Sí' : 'No'}</td>
+                                            <td className="py-2.5 pr-4 tabular-nums">{c.with_document_count} de {c.count}</td>
+                                            <td className="py-2.5 text-right font-semibold tabular-nums whitespace-nowrap">{formatMoney(c.total_amount)}</td>
                                         </tr>
                                     ))}
                                 </tbody>
                             </table>
                         </div>
                     </Card>
-                </>
-            ) : null}
-
-            {/* Modal Nuevo Preset */}
-            {showNewPresetModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-                    <div className="glass-card border border-border/80 w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-4">
-                        <div className="flex items-center justify-between pb-3 border-b border-border/60">
-                            <h3 className="text-lg font-bold text-foreground">Nuevo Preset Fiscal</h3>
-                            <button
-                                onClick={() => setShowNewPresetModal(false)}
-                                className="text-muted-foreground hover:text-foreground"
-                            >
-                                <X size={18} />
-                            </button>
-                        </div>
-
-                        <form onSubmit={handleCreatePreset} className="space-y-4">
-                            <div>
-                                <label className="text-xs font-semibold text-muted-foreground block mb-1">Nombre del Preset</label>
-                                <input
-                                    type="text"
-                                    required
-                                    value={newPresetName}
-                                    onChange={(e) => setNewPresetName(e.target.value)}
-                                    placeholder="Ej. Gastos de guardería deducibles"
-                                    className="w-full bg-background border border-border rounded-xl px-3.5 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="text-xs font-semibold text-muted-foreground block mb-1">Casilla AEAT o Referencia</label>
-                                <input
-                                    type="text"
-                                    value={newPresetAeatBox}
-                                    onChange={(e) => setNewPresetAeatBox(e.target.value)}
-                                    placeholder="Ej. Casilla 0118: Gastos de custodia"
-                                    className="w-full bg-background border border-border rounded-xl px-3.5 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                                />
-                            </div>
-
-                            <div className="flex justify-end gap-3 pt-2">
-                                <button
-                                    type="button"
-                                    onClick={() => setShowNewPresetModal(false)}
-                                    className="px-4 py-2 bg-secondary text-foreground text-sm font-medium rounded-xl hover:bg-secondary/80"
-                                >
-                                    Cancelar
-                                </button>
-                                <button
-                                    type="submit"
-                                    className="px-4 py-2 bg-primary text-primary-foreground text-sm font-medium rounded-xl hover:bg-primary/90 shadow-sm"
-                                >
-                                    Guardar Preset
-                                </button>
-                            </div>
-                        </form>
-                    </div>
                 </div>
+            )}
+            {creating && (
+                <PresetForm
+                    categories={categories}
+                    onClose={() => setCreating(false)}
+                    onCreated={preset => { setPresets(current => [...current, preset]); setSelected(preset); setCreating(false); }}
+                />
             )}
         </div>
     );
-};
+}
 
+function Figure({ label, value, note }: { label: string; value: string; note?: string }) {
+    return (
+        <Card>
+            <p className="text-sm text-muted-foreground mb-1">{label}</p>
+            <p className="text-lg sm:text-2xl font-bold tabular-nums">{value}</p>
+            {note && <p className="text-xs text-muted-foreground mt-1.5">{note}</p>}
+        </Card>
+    );
+}
+
+function PresetForm({ categories, onClose, onCreated }: { categories: Category[]; onClose: () => void; onCreated: (preset: TaxPreset) => void }) {
+    const [name, setName] = useState('');
+    const [box, setBox] = useState('');
+    const [category, setCategory] = useState<number | null>(null);
+    const [onlyDeductible, setOnlyDeductible] = useState(false);
+    const [saving, setSaving] = useState(false);
+
+    const submit = async (event: React.FormEvent) => {
+        event.preventDefault();
+        setSaving(true);
+        try {
+            const preset = await createTaxPreset({
+                name: name.trim(), aeat_box: box.trim(),
+                filters: { category_id: category ?? undefined, is_tax_deductible: onlyDeductible || undefined },
+            });
+            notify('success', 'Apartado creado.');
+            onCreated(preset);
+        } catch (error) {
+            notifyError(error, 'No se ha podido crear el apartado.');
+            setSaving(false);
+        }
+    };
+
+    return (
+        <Modal title="Nuevo apartado" onClose={onClose}>
+            <form onSubmit={submit} className="space-y-4">
+                <label className="block text-sm font-medium">Nombre
+                    <input data-autofocus required maxLength={150} value={name} onChange={e => setName(e.target.value)} placeholder="Ej.: guardería" className={`${INPUT} mt-1.5`} />
+                </label>
+                <label className="block text-sm font-medium">Casilla (opcional)
+                    <input maxLength={150} value={box} onChange={e => setBox(e.target.value)} className={`${INPUT} mt-1.5`} />
+                </label>
+                <div>
+                    <label htmlFor="preset-category" className="block text-sm font-medium mb-1.5">Categoría</label>
+                    <CategorySelect id="preset-category" categories={categories} value={category} onChange={setCategory} emptyLabel="Todas" />
+                </div>
+                <label className="flex items-center gap-2.5 text-sm">
+                    <input type="checkbox" checked={onlyDeductible} onChange={e => setOnlyDeductible(e.target.checked)} className="w-4 h-4 accent-primary" />
+                    Solo movimientos marcados como deducibles
+                </label>
+                <Button type="submit" size="lg" className="w-full" loading={saving} disabled={!name.trim() || (category === null && !onlyDeductible)}>Crear</Button>
+            </form>
+        </Modal>
+    );
+}

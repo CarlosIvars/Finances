@@ -230,6 +230,9 @@ class TransactionViewSet(viewsets.ModelViewSet):
         instance.is_deleted = True
         instance.deleted_at = timezone.now()
         instance.save(update_fields=['is_deleted', 'deleted_at', 'updated_at'])
+        # Sus facturas se conservan, pero dejan de estar vinculadas.
+        instance.documents.update(transaction=None, status='unmatched')
+        instance.suggested_documents.update(suggested_transaction=None, status='unmatched')
     
     def partial_update(self, request, *args, **kwargs):
         response = super().partial_update(request, *args, **kwargs)
@@ -898,6 +901,8 @@ class UserConsentView(APIView):
                            'anonimizan antes del envío.',
             'analytics': 'Permite recopilar datos de uso de la aplicación para mejorar '
                          'la experiencia de usuario.',
+            'open_banking': 'Permite leer los movimientos y saldos de los bancos que conectes. '
+                            'Se activa al conectar un banco.',
         }
         return descriptions.get(consent_type, '')
 

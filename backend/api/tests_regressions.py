@@ -348,6 +348,31 @@ class ImportTests(ApiCase):
         self.assertEqual(find_category_by_learning(self.user, 'ZARA MADRID', [rule]).name, 'Ropa')
 
 
+    def test_new_users_get_known_merchants_categorized(self):
+        self.upload('m.csv', (
+            'Fecha;Concepto;Importe\n01/12/2026;MERCADONA VALENCIA;-20\n02/12/2026;NÓMINA ACME;1500\n'
+            '03/12/2026;DEVOLUCION MERCADONA;5\n04/12/2026;MEDIAMARKT;-60\n'
+        ).encode())
+        found = {t.description: t.category and t.category.name for t in self.user.transactions.select_related('category')}
+        self.assertEqual(found, {
+            'MERCADONA VALENCIA': 'Alimentación', 'NÓMINA ACME': 'Nómina', 'DEVOLUCION MERCADONA': None, 'MEDIAMARKT': None,
+        })
+
+    def test_deleting_a_transaction_releases_its_invoice(self):
+        for delete in (
+            lambda tx: self.client.delete(f'/api/transactions/{tx.id}/'),
+            lambda tx: self.post('sync/push/', {'deleted_ids': [tx.id]}),
+        ):
+            tx = self.tx(-5)
+            self.client.post('/api/documents/upload/', {
+                'file': SimpleUploadedFile('f.pdf', PDF), 'transaction_id': tx.id,
+            })
+            delete(tx)
+            document = Document.objects.get()
+            self.assertEqual((document.transaction, document.status), (None, 'unmatched'))
+            document.delete()
+
+
 class WebFeatureTests(ApiCase):
     def test_w2_presets_are_never_duplicated(self):
         ensure_system_presets(self.user)

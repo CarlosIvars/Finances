@@ -1,32 +1,22 @@
-import { useState, useEffect } from 'react';
-import { isOnline, onConnectivityChange } from '../services/offlineStore';
-import { subscribeSyncStatus, updatePendingCount } from '../services/syncService';
-import type { SyncStatus } from '../services/syncService';
+import { useEffect, useState } from 'react';
+import { subscribeSyncStatus, type SyncStatus } from '../services/syncService';
 
-export function useOnlineStatus() {
-    const [online, setOnline] = useState(isOnline());
-
+export function useOnlineStatus(): boolean {
+    const [online, setOnline] = useState(navigator.onLine);
     useEffect(() => {
-        const unsubscribe = onConnectivityChange(setOnline);
-        return unsubscribe;
+        const refresh = () => setOnline(navigator.onLine);
+        window.addEventListener('online', refresh);
+        window.addEventListener('offline', refresh);
+        return () => {
+            window.removeEventListener('online', refresh);
+            window.removeEventListener('offline', refresh);
+        };
     }, []);
-
     return online;
 }
 
-export function useSyncStatus() {
-    const [status, setStatus] = useState<SyncStatus>({
-        isSyncing: false,
-        pendingCount: 0,
-        lastSyncTime: null,
-        error: null,
-    });
-
-    useEffect(() => {
-        updatePendingCount();
-        const unsubscribe = subscribeSyncStatus(setStatus);
-        return unsubscribe;
-    }, []);
-
+export function useSyncStatus(): SyncStatus {
+    const [status, setStatus] = useState<SyncStatus>({ isSyncing: false, pendingCount: 0, lastSyncTime: null, error: null });
+    useEffect(() => subscribeSyncStatus(setStatus), []);
     return status;
 }

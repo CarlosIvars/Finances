@@ -1,21 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
     Landmark,
     Plus,
     RefreshCw,
     Trash2,
     ShieldCheck,
-    Lock,
-    ExternalLink,
-    CheckCircle2,
-    AlertCircle,
     Building2,
     ArrowUpRight,
     ArrowDownRight,
-    Calendar,
     ChevronDown,
     ChevronUp,
 } from 'lucide-react';
+import { formatDay } from '../lib/format';
+import { notify, notifyError } from '../lib/notify';
+import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import {
@@ -26,10 +25,9 @@ import {
     syncBankConnection,
     type BankInstitution,
     type BankConnectionItem,
-    type BankAccountItem,
 } from '../services/api';
 
-export function BankingPage() {
+export function BankingPage({ onChanged }: { onChanged: () => void }) {
     const [institutions, setInstitutions] = useState<BankInstitution[]>([]);
     const [connections, setConnections] = useState<BankConnectionItem[]>([]);
     const [loading, setLoading] = useState(true);
@@ -38,38 +36,31 @@ export function BankingPage() {
     const [disconnectingId, setDisconnectingId] = useState<number | null>(null);
     const [showModal, setShowModal] = useState(false);
     const [selectedInstitution, setSelectedInstitution] = useState<BankInstitution | null>(null);
-    const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
     const [expandedAccount, setExpandedAccount] = useState<number | null>(null);
 
-    // Cargar instituciones y conexiones
-    const loadData = async () => {
+    const loadData = useCallback(async () => {
         try {
-            setLoading(true);
-            const [instList, connList] = await Promise.all([
-                getBankInstitutions(),
-                getBankConnections(),
-            ]);
+            const [instList, connList] = await Promise.all([getBankInstitutions(), getBankConnections()]);
             setInstitutions(instList);
-            setConnections(connList);
-        } catch (err: any) {
-            console.error('Error cargando datos bancarios:', err);
-            setMessage({ type: 'error', text: 'No se pudieron cargar las conexiones bancarias.' });
+            setConnections(connList.filter(c => c.status !== 'revoked'));
+        } catch (err) {
+            notifyError(err, 'No se han podido cargar tus bancos.');
         } finally {
             setLoading(false);
         }
-    };
+    }, []);
 
     useEffect(() => {
-        loadData();
-
-        // Verificar si volvemos de un callback
-        const urlParams = new URLSearchParams(window.location.search);
-        if (urlParams.get('status') === 'success') {
-            setMessage({ type: 'success', text: '¡Cuenta bancaria conectada y sincronizada correctamente!' });
-            // Limpiar la URL sin recargar
-            window.history.replaceState({}, document.title, window.location.pathname);
+        // Vuelta desde la web del banco
+        if (new URLSearchParams(window.location.search).get('status') === 'success') {
+            notify('success', 'Banco conectado.');
+            window.history.replaceState({}, '', '/bancos');
         }
-    }, []);
+        void loadData();
+    }, [loadData]);
+
+    const isDemo = institutions.some(i => i.is_demo);
+    const unavailable = !loading && institutions.length === 0;
 
     const handleConnect = async (institution: BankInstitution) => {
         try {
@@ -89,13 +80,12 @@ export function BankingPage() {
                     window.location.href = result.authorization_url;
                 }
             } else {
-                setMessage({ type: 'success', text: 'Solicitud de conexión enviada.' });
+                notify('success', 'Solicitud de conexión enviada.');
                 setShowModal(false);
                 loadData();
             }
-        } catch (err: any) {
-            console.error('Error iniciando conexión bancaria:', err);
-            setMessage({ type: 'error', text: err.response?.data?.error || 'Error al conectar con la entidad bancaria.' });
+        } catch (err) {
+            notifyError(err, 'Error al conectar con la entidad bancaria.');
             setConnecting(false);
         }
     };
@@ -104,28 +94,31 @@ export function BankingPage() {
         try {
             setSyncingId(connectionId);
             await syncBankConnection(connectionId);
-            setMessage({ type: 'success', text: 'Movimientos actualizados con éxito.' });
+            notify('success', 'Movimientos actualizados con éxito.');
             await loadData();
-        } catch (err: any) {
-            console.error('Error sincronizando banco:', err);
-            setMessage({ type: 'error', text: 'No se pudo sincronizar la cuenta bancaria.' });
+            onChanged();
+        } catch (err) {
+            notifyError(err, 'No se pudo sincronizar la cuenta bancaria.');
         } finally {
             setSyncingId(null);
         }
     };
 
     const handleDisconnect = async (connectionId: number) => {
-        if (!window.confirm('¿Seguro que deseas desconectar esta entidad bancaria? No se borrarán los movimientos ya guardados.')) {
+        const text = isDemo
+            ? '¿Desconectar este banco de prueba? Sus movimientos inventados se eliminarán.'
+            : '¿Desconectar este banco? Los movimientos ya guardados se conservan.';
+        if (!window.confirm(text)) {
             return;
         }
         try {
             setDisconnectingId(connectionId);
             await disconnectBank(connectionId);
-            setMessage({ type: 'success', text: 'Entidad bancaria desconectada y consentimiento revocado.' });
+            notify('success', 'Entidad bancaria desconectada y consentimiento revocado.');
             await loadData();
-        } catch (err: any) {
-            console.error('Error desconectando banco:', err);
-            setMessage({ type: 'error', text: 'Error al revocar la conexión bancaria.' });
+            onChanged();
+        } catch (err) {
+            notifyError(err, 'Error al revocar la conexión bancaria.');
         } finally {
             setDisconnectingId(null);
         }
@@ -139,82 +132,16 @@ export function BankingPage() {
         }).format(num);
     };
 
-    const formatDate = (dateStr: string) => {
-        return new Date(dateStr).toLocaleDateString('es-ES', {
-            day: '2-digit',
-            month: 'short',
-            year: 'numeric',
-        });
-    };
-
     return (
         <div className="space-y-6 max-w-7xl mx-auto p-2 sm:p-4">
-            {/* Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-card p-6 rounded-2xl border border-border shadow-sm">
-                <div className="space-y-1">
-                    <h1 className="text-2xl font-bold flex items-center gap-2.5 text-foreground tracking-tight">
-                        <div className="p-2 bg-primary/10 rounded-xl">
-                            <Landmark className="text-primary w-6 h-6" />
-                        </div>
-                        Open Banking & Cuentas Bancarias
-                    </h1>
-                    <p className="text-sm text-muted-foreground">
-                        Conecta tus entidades financieras de forma oficial, segura y automatizada.
-                    </p>
-                </div>
-                <Button
-                    onClick={() => setShowModal(true)}
-                    className="flex items-center gap-2 shadow-sm font-semibold"
-                >
-                    <Plus size={18} />
-                    Añadir banco
-                </Button>
-            </div>
+            <PageHeader title="Bancos" description="Conecta tu banco para traer los movimientos automáticamente">
+                {!unavailable && connections.length > 0 && <Button icon={<Plus size={18} />} onClick={() => setShowModal(true)}>Añadir banco</Button>}
+            </PageHeader>
 
-            {/* Banner de Seguridad Garantizada */}
-            <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-emerald-900 dark:text-emerald-300">
-                <div className="flex items-start gap-3">
-                    <div className="p-2 bg-emerald-500/20 rounded-lg shrink-0 mt-0.5 md:mt-0">
-                        <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                    </div>
-                    <div className="text-xs sm:text-sm space-y-0.5">
-                        <p className="font-semibold text-emerald-950 dark:text-emerald-200">
-                            Tus credenciales están 100% protegidas bajo normativa europea PSD2
-                        </p>
-                        <p className="text-emerald-800 dark:text-emerald-400">
-                            Nunca te pediremos contraseñas bancarias ni PINs. La autorización se realiza directamente en la web de tu banco con acceso de sólo lectura y cifrado AES-256.
-                        </p>
-                    </div>
-                </div>
-                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400 shrink-0 bg-emerald-500/10 px-3 py-1.5 rounded-lg border border-emerald-500/20">
-                    <Lock size={13} />
-                    Sólo Lectura (AIS)
-                </div>
-            </div>
-
-            {/* Mensajes de estado */}
-            {message && (
-                <div
-                    className={`p-4 rounded-xl flex items-center justify-between gap-3 text-sm ${
-                        message.type === 'success'
-                            ? 'bg-emerald-500/15 text-emerald-950 dark:text-emerald-200 border border-emerald-500/30'
-                            : 'bg-destructive/15 text-destructive border border-destructive/30'
-                    }`}
-                >
-                    <div className="flex items-center gap-2.5">
-                        {message.type === 'success' ? (
-                            <CheckCircle2 size={18} className="text-emerald-500 shrink-0" />
-                        ) : (
-                            <AlertCircle size={18} className="text-destructive shrink-0" />
-                        )}
-                        <span>{message.text}</span>
-                    </div>
-                    <button
-                        onClick={() => setMessage(null)}
-                        className="text-xs font-bold hover:underline opacity-80"
-                    >
-                        Cerrar
-                    </button>
+            {isDemo && (
+                <div role="note" className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 text-sm">
+                    <strong>Modo de demostración.</strong> Los bancos de esta lista no son reales y añaden movimientos inventados
+                    a los tuyos. Al desconectarlos, esos movimientos se eliminan.
                 </div>
             )}
 
@@ -224,6 +151,12 @@ export function BankingPage() {
                     <RefreshCw className="w-8 h-8 animate-spin mx-auto mb-2 text-primary" />
                     Cargando conexiones bancarias...
                 </div>
+            ) : unavailable ? (
+                <Card className="p-8 text-center">
+                    <Building2 className="w-12 h-12 mx-auto text-muted-foreground/50 mb-4" />
+                    <h2 className="text-lg font-semibold mb-1">La conexión con bancos todavía no está disponible</h2>
+                    <p className="text-sm text-muted-foreground max-w-md mx-auto">Mientras tanto, puedes importar el extracto de tu banco o usar la app Android, que anota las compras a partir de sus avisos.</p>
+                </Card>
             ) : connections.length === 0 ? (
                 <Card className="p-12 text-center border-dashed border-2">
                     <Building2 className="w-12 h-12 mx-auto text-muted-foreground/50 mb-4" />
@@ -369,7 +302,7 @@ export function BankingPage() {
                                                                                 {tx.description}
                                                                             </p>
                                                                             <p className="text-[10px] text-muted-foreground">
-                                                                                {formatDate(tx.booking_date)}
+                                                                                {formatDay(tx.booking_date)}
                                                                                 {tx.merchant_name && ` • ${tx.merchant_name}`}
                                                                             </p>
                                                                         </div>
@@ -403,73 +336,32 @@ export function BankingPage() {
 
             {/* Modal: Seleccionar entidad bancaria */}
             {showModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm animate-in fade-in duration-200">
-                    <div className="bg-card border border-border rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl space-y-5 p-6">
-                        <div className="flex items-center justify-between border-b border-border pb-4">
-                            <div>
-                                <h3 className="text-lg font-bold text-foreground">Conectar cuenta bancaria</h3>
-                                <p className="text-xs text-muted-foreground">
-                                    Selecciona tu entidad para iniciar la autorización segura
-                                </p>
-                            </div>
+                <Modal title="Elige tu banco" size="lg" onClose={() => { if (!connecting) setShowModal(false); }}>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                        {institutions.map((inst) => (
                             <button
-                                onClick={() => !connecting && setShowModal(false)}
+                                key={inst.id}
+                                onClick={() => void handleConnect(inst)}
                                 disabled={connecting}
-                                className="text-muted-foreground hover:text-foreground text-sm font-bold p-1 rounded-lg hover:bg-accent"
+                                className="p-4 rounded-xl border border-border hover:border-primary flex flex-col items-center gap-2.5 text-sm font-semibold disabled:opacity-50"
                             >
-                                ✕
+                                <Landmark className="w-6 h-6 text-primary" />
+                                {inst.name}{inst.is_demo && ' (demo)'}
                             </button>
-                        </div>
-
-                        {/* Lista de bancos */}
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-72 overflow-y-auto p-1">
-                            {institutions.map((inst) => (
-                                <button
-                                    key={inst.id}
-                                    onClick={() => handleConnect(inst)}
-                                    disabled={connecting}
-                                    className="p-4 rounded-xl border border-border hover:border-primary hover:bg-primary/5 transition-all text-center flex flex-col items-center justify-center gap-2 group disabled:opacity-50"
-                                >
-                                    <div className="w-12 h-12 rounded-xl bg-accent flex items-center justify-center font-bold text-primary group-hover:scale-105 transition-transform">
-                                        <Landmark className="w-6 h-6" />
-                                    </div>
-                                    <span className="text-xs font-semibold text-foreground group-hover:text-primary transition-colors">
-                                        {inst.name}
-                                    </span>
-                                </button>
-                            ))}
-                        </div>
-
-                        {connecting && (
-                            <div className="flex items-center justify-center gap-2 py-2 text-sm text-primary font-medium animate-pulse">
-                                <RefreshCw className="w-4 h-4 animate-spin" />
-                                Redirigiendo a {selectedInstitution?.name || 'la entidad'}...
-                            </div>
-                        )}
-
-                        <div className="bg-muted/50 rounded-xl p-3.5 border border-border/80 text-[11px] text-muted-foreground space-y-1">
-                            <p className="font-semibold text-foreground flex items-center gap-1.5">
-                                <ShieldCheck size={14} className="text-emerald-500" />
-                                Proceso oficial regulado (PSD2)
-                            </p>
-                            <p>
-                                Serás redirigido a la pasarela bancaria oficial. Solo autorizarás lectura de cuentas y saldos.
-                            </p>
-                        </div>
-
-                        <div className="flex justify-end pt-2">
-                            <Button
-                                variant="secondary"
-                                onClick={() => setShowModal(false)}
-                                disabled={connecting}
-                            >
-                                Cancelar
-                            </Button>
-                        </div>
+                        ))}
                     </div>
-                </div>
+                    {connecting ? (
+                        <p className="flex items-center justify-center gap-2 mt-5 text-sm font-medium text-primary" role="status">
+                            <RefreshCw className="w-4 h-4 animate-spin" /> Conectando con {selectedInstitution?.name}…
+                        </p>
+                    ) : (
+                        <p className="flex gap-2 mt-5 text-sm text-muted-foreground">
+                            <ShieldCheck size={18} className="text-emerald-500 shrink-0" />
+                            {isDemo ? 'Es una simulación: no se conecta con ningún banco.' : 'Autorizas la lectura en la web de tu banco. Aquí nunca se piden sus claves.'}
+                        </p>
+                    )}
+                </Modal>
             )}
         </div>
     );
 }
-

@@ -2,23 +2,25 @@ import { useState, useEffect } from 'react';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import {
-    Shield, Download, Trash2, ToggleLeft, ToggleRight,
-    AlertTriangle, CheckCircle, Loader2, Info
+    Download, Trash2, ToggleLeft, ToggleRight,
+    AlertTriangle, CheckCircle, KeyRound, Loader2, Info
 } from 'lucide-react';
 import {
     getUserConsents, updateUserConsents, exportUserData,
-    deleteUserAccount, getProfilingInfo,
-    type ConsentResponse
+    authService, deleteUserAccount, getProfilingInfo,
+    type ConsentResponse, type ProfilingInfo
 } from '../services/api';
+import { notifyError } from '../lib/notify';
+import { PageHeader } from '../components/ui/PageHeader';
 
 interface PrivacyPageProps {
-    onLogout?: () => void;
+    onAccountDeleted: () => void;
 }
 
-export function PrivacyPage({ onLogout }: PrivacyPageProps) {
+export function PrivacyPage({ onAccountDeleted }: PrivacyPageProps) {
     const [consentData, setConsentData] = useState<ConsentResponse | null>(null);
     const [consents, setConsents] = useState<Record<string, boolean>>({});
-    const [profilingInfo, setProfilingInfo] = useState<any>(null);
+    const [profilingInfo, setProfilingInfo] = useState<ProfilingInfo | null>(null);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [exporting, setExporting] = useState(false);
@@ -27,9 +29,6 @@ export function PrivacyPage({ onLogout }: PrivacyPageProps) {
     const [deleting, setDeleting] = useState(false);
     const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-    useEffect(() => {
-        loadData();
-    }, []);
 
     const loadData = async () => {
         try {
@@ -40,12 +39,14 @@ export function PrivacyPage({ onLogout }: PrivacyPageProps) {
             setConsentData(consentRes);
             setConsents(consentRes.consents);
             setProfilingInfo(profilingRes.automated_processing);
-        } catch (err) {
-            console.error('Error loading privacy data:', err);
+        } catch (error) {
+            notifyError(error, 'No se han podido cargar tus preferencias.');
         } finally {
             setLoading(false);
         }
     };
+
+    useEffect(() => { void loadData(); }, []);
 
     const handleToggleConsent = (key: string) => {
         setConsents(prev => ({ ...prev, [key]: !prev[key] }));
@@ -57,7 +58,7 @@ export function PrivacyPage({ onLogout }: PrivacyPageProps) {
         try {
             await updateUserConsents(consents);
             setMessage({ type: 'success', text: 'Preferencias de privacidad actualizadas.' });
-        } catch (err) {
+        } catch {
             setMessage({ type: 'error', text: 'Error al guardar preferencias.' });
         } finally {
             setSaving(false);
@@ -77,10 +78,18 @@ export function PrivacyPage({ onLogout }: PrivacyPageProps) {
             a.click();
             URL.revokeObjectURL(url);
             setMessage({ type: 'success', text: 'Datos exportados correctamente.' });
-        } catch (err) {
+        } catch {
             setMessage({ type: 'error', text: 'Error al exportar datos.' });
         } finally {
             setExporting(false);
+        }
+    };
+
+    const handleLinkGoogle = async () => {
+        try {
+            window.location.href = await authService.getGoogleLoginUrl();
+        } catch (error) {
+            notifyError(error, 'El acceso con Google no está disponible.');
         }
     };
 
@@ -89,11 +98,8 @@ export function PrivacyPage({ onLogout }: PrivacyPageProps) {
         setDeleting(true);
         try {
             await deleteUserAccount();
-            localStorage.removeItem('access_token');
-            localStorage.removeItem('refresh_token');
-            if (onLogout) onLogout();
-            window.location.reload();
-        } catch (err) {
+            onAccountDeleted();
+        } catch {
             setMessage({ type: 'error', text: 'Error al eliminar la cuenta.' });
             setDeleting(false);
         }
@@ -109,18 +115,7 @@ export function PrivacyPage({ onLogout }: PrivacyPageProps) {
 
     return (
         <div className="max-w-3xl mx-auto space-y-6">
-            {/* Header */}
-            <div className="flex items-center gap-3">
-                <div className="p-2.5 bg-primary/10 text-primary rounded-xl">
-                    <Shield size={24} />
-                </div>
-                <div>
-                    <h1 className="text-2xl font-bold text-foreground">Privacidad y Datos</h1>
-                    <p className="text-muted-foreground text-sm">
-                        Gestiona tus consentimientos, exporta tus datos o elimina tu cuenta (RGPD)
-                    </p>
-                </div>
-            </div>
+            <PageHeader title="Privacidad y cuenta" description="Decide qué datos se usan, descárgalos o elimina tu cuenta" />
 
             {/* Message */}
             {message && (
@@ -156,19 +151,19 @@ export function PrivacyPage({ onLogout }: PrivacyPageProps) {
                                 Almacenamiento y clasificación de transacciones. Necesario para el funcionamiento de la app.
                             </p>
                         </div>
-                        <button disabled className="mt-1 opacity-50 cursor-not-allowed">
+                        <button disabled aria-label="Funcionalidades esenciales: siempre activas" className="mt-1 opacity-50 cursor-not-allowed">
                             <ToggleRight size={28} className="text-primary" />
                         </button>
                     </div>
 
                     {/* Dynamic consent types */}
-                    {consentData?.available_types.map(type => (
+                    {consentData?.available_types.filter(type => type.key !== 'terms_accepted').map(type => (
                         <div key={type.key} className="flex items-start justify-between p-4 rounded-xl bg-secondary/40 border border-border/60 hover:border-border transition-colors">
                             <div className="flex-1 mr-4">
                                 <span className="font-medium text-foreground">{type.label}</span>
                                 <p className="text-muted-foreground text-sm mt-1">{type.description}</p>
                             </div>
-                            <button onClick={() => handleToggleConsent(type.key)} className="mt-1 focus:outline-none">
+                            <button role="switch" aria-checked={Boolean(consents[type.key])} aria-label={type.label} onClick={() => handleToggleConsent(type.key)} className="mt-1 rounded-lg">
                                 {consents[type.key]
                                     ? <ToggleRight size={28} className="text-primary transition-colors" />
                                     : <ToggleLeft size={28} className="text-muted-foreground/60 hover:text-muted-foreground transition-colors" />
@@ -218,6 +213,17 @@ export function PrivacyPage({ onLogout }: PrivacyPageProps) {
                     </p>
                 </Card>
             )}
+
+            <Card>
+                <div className="flex items-center gap-2.5 mb-4">
+                    <KeyRound className="text-primary" size={20} />
+                    <h2 className="text-lg font-semibold text-foreground">Entrar con Google</h2>
+                </div>
+                <p className="text-muted-foreground text-sm mb-4">
+                    Vincula tu cuenta de Google para entrar sin contraseña. Debe tener el mismo correo que usaste al registrarte.
+                </p>
+                <Button onClick={() => void handleLinkGoogle()} variant="secondary">Vincular Google</Button>
+            </Card>
 
             {/* Data Export (Art. 15 + Art. 20) */}
             <Card>

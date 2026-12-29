@@ -17,6 +17,7 @@ from banking.models import (
 from banking.providers import get_provider
 from banking.providers.base import AccountInfo, TransactionInfo
 from api.models import Account, Transaction, Category, ClassificationRule
+from api.merchants import guess_category
 from api.services import contains_word, find_category_by_learning
 
 logger = logging.getLogger('banking')
@@ -226,59 +227,6 @@ class SyncService:
         # Primera sincronización: últimos 90 días
         return date.today() - timedelta(days=90)
 
-    # Mapeo de comercios y conceptos frecuentes a categorías (objetivo, fallback)
-    MERCHANT_CATEGORY_MAP = {
-        'mercadona': ('supermercado', 'alimentación'),
-        'carrefour': ('supermercado', 'alimentación'),
-        'lidl': ('supermercado', 'alimentación'),
-        'dia': ('supermercado', 'alimentación'),
-        'eroski': ('supermercado', 'alimentación'),
-        'alcampo': ('supermercado', 'alimentación'),
-        'consum': ('supermercado', 'alimentación'),
-        'supercor': ('supermercado', 'alimentación'),
-        'glovo': ('restaurantes', 'alimentación'),
-        'just eat': ('restaurantes', 'alimentación'),
-        'uber eats': ('restaurantes', 'alimentación'),
-        'burger king': ('restaurantes', 'alimentación'),
-        'mcdonald': ('restaurantes', 'alimentación'),
-        'starbucks': ('restaurantes', 'ocio'),
-        'repsol': ('gasolina', 'transporte'),
-        'cepsa': ('gasolina', 'transporte'),
-        'bp': ('gasolina', 'transporte'),
-        'galp': ('gasolina', 'transporte'),
-        'shell': ('gasolina', 'transporte'),
-        'uber': ('transporte', None),
-        'cabify': ('transporte', None),
-        'renfe': ('transporte', None),
-        'metro': ('transporte', None),
-        'zara': ('ropa', None),
-        'decathlon': ('ropa', 'ocio'),
-        'h&m': ('ropa', None),
-        'mango': ('ropa', None),
-        'pull&bear': ('ropa', None),
-        'massimo dutti': ('ropa', None),
-        'bershka': ('ropa', None),
-        'stradivarius': ('ropa', None),
-        'primark': ('ropa', None),
-        'netflix': ('suscripciones', 'ocio'),
-        'spotify': ('suscripciones', 'ocio'),
-        'hbo': ('suscripciones', 'ocio'),
-        'disney': ('suscripciones', 'ocio'),
-        'amazon prime': ('suscripciones', 'ocio'),
-        'amazon': ('otros gastos', 'hogar'),
-        'el corte inglés': ('otros gastos', 'hogar'),
-        'ikea': ('hogar', None),
-        'leroy merlin': ('hogar', None),
-        'iberdrola': ('hogar', None),
-        'endesa': ('hogar', None),
-        'naturgy': ('hogar', None),
-        'vodafone': ('hogar', 'suscripciones'),
-        'movistar': ('hogar', 'suscripciones'),
-        'orange': ('hogar', 'suscripciones'),
-        'empresa sl': ('nómina', 'otros ingresos'),
-        'nomina': ('nómina', 'otros ingresos'),
-    }
-
     CODE_CATEGORY_MAP = {
         'GROCERIES': ('supermercado', 'alimentación'),
         'DINING': ('restaurantes', 'alimentación'),
@@ -342,13 +290,10 @@ class SyncService:
         if learned:
             return learned
 
-        # 2. Mapeo por comercio o palabras clave conocidas
-        for kw, (cat_target, cat_fallback) in self.MERCHANT_CATEGORY_MAP.items():
-            if contains_word(search_desc, kw):
-                if cat_target and cat_target in categories_by_name:
-                    return categories_by_name[cat_target]
-                if cat_fallback and cat_fallback in categories_by_name:
-                    return categories_by_name[cat_fallback]
+        # 2. Comercios y conceptos conocidos
+        known = guess_category(search_desc, amount >= 0, categories_by_name)
+        if known:
+            return known
 
         # 3. Mapeo por código de categoría del banco/proveedor
         code = (category_code or '').upper()

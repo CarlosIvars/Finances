@@ -1,300 +1,127 @@
-import { useState, useEffect } from 'react';
-import { Card } from '../components/ui/Card';
-import { Sparkles, Loader2, ChevronDown, ChevronUp, ExternalLink, Trash2 } from 'lucide-react';
-import { getAlerts, generateInsights, markAlertRead, dismissAlert, getTransactions } from '../services/api';
-import type { Alert } from '../services/api';
-import { CategoryBadge } from '../components/CategoryBadge';
+import { useCallback, useEffect, useState } from 'react';
+import { ChevronDown, Loader2, Sparkles, Trash2 } from 'lucide-react';
+import { formatDay, formatSigned } from '../lib/format';
+import { notify, notifyError } from '../lib/notify';
+import type { TabId } from '../lib/routes';
+import { dismissAlert, generateInsights, getAlerts, markAlertRead, type Alert, type Transaction } from '../services/api';
+import { RichText } from '../components/RichText';
+import { Button } from '../components/ui/Button';
+import { PageHeader } from '../components/ui/PageHeader';
 
-interface InsightsPageProps {
-    onNavigateToTransactions?: (filter: { categoryId?: number; transactionIds?: number[] }) => void;
+const ACCENT: Record<string, string> = { anomaly: 'bg-rose-500', insight: 'bg-blue-500', reminder: 'bg-amber-500', goal: 'bg-emerald-500' };
+
+function related(alert: Alert, transactions: Transaction[]): Transaction[] {
+    const data = alert.related_data;
+    if (!data) return [];
+    if (data.anomaly_transaction_id) return transactions.filter(t => t.id === data.anomaly_transaction_id);
+    if (data.transaction_ids?.length) return transactions.filter(t => data.transaction_ids!.includes(t.id));
+    if (data.category_id) return transactions.filter(t => t.category === data.category_id).slice(0, 10);
+    return [];
 }
 
-// Simple markdown-like formatting for messages
-function formatMessage(text: string) {
-    // Convert **text** to bold
-    let formatted = text.replace(/\*\*(.+?)\*\*/g, '<strong class="text-foreground">$1</strong>');
-    // Convert *text* to italic (but not inside bold)
-    formatted = formatted.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>');
-    // Convert numbered lists
-    formatted = formatted.replace(/^(\d+)\.\s+/gm, '<span class="text-primary font-medium">$1.</span> ');
-    // Convert emoji bullet points
-    formatted = formatted.replace(/^(📈|📉|💰|🔄|⚠️|✅|❌|🎯|💡|🤖)\s+/gm, '<span class="text-xl mr-2">$1</span>');
-    return formatted;
-}
+export function InsightsPage({ transactions, onNavigate }: { transactions: Transaction[]; onNavigate: (tab: TabId) => void }) {
+    const [alerts, setAlerts] = useState<Alert[] | null>(null);
+    const [open, setOpen] = useState<number | null>(null);
+    const [generating, setGenerating] = useState(false);
 
-export function InsightsPage({ onNavigateToTransactions }: InsightsPageProps) {
-    const [alerts, setAlerts] = useState<Alert[]>([]);
-    const [transactions, setTransactions] = useState<any[]>([]);
-    const [isGenerating, setIsGenerating] = useState(false);
-    const [expandedId, setExpandedId] = useState<number | null>(null);
-    const [loading, setLoading] = useState(true);
-
+    const load = useCallback(async () => {
+        try {
+            setAlerts(await getAlerts());
+        } catch (error) {
+            setAlerts(current => current ?? []);
+            notifyError(error, 'No se han podido cargar los análisis.');
+        }
+    }, []);
     useEffect(() => {
-        fetchData();
+        let active = true;
+        getAlerts().then(a => { if (active) setAlerts(a); }).catch(e => { if (active) { setAlerts([]); notifyError(e, 'No se han podido cargar los análisis.'); } });
+        return () => { active = false; };
     }, []);
 
-    const fetchData = async () => {
-        try {
-            const [alertsData, txData] = await Promise.all([
-                getAlerts(),
-                getTransactions()
-            ]);
-            setAlerts(alertsData);
-            setTransactions(txData);
-        } catch (error) {
-            console.error('Error fetching data:', error);
-        }
-        setLoading(false);
-    };
+    const changed = () => window.dispatchEvent(new Event('alertsUpdated'));
 
-    const handleGenerate = async () => {
-        setIsGenerating(true);
+    const generate = async () => {
+        setGenerating(true);
         try {
             await generateInsights();
-            await fetchData();
-            window.dispatchEvent(new Event('alertsUpdated'));
+            await load();
+            changed();
+            notify('success', 'Análisis listo.');
         } catch (error) {
-            console.error('Error generating:', error);
-        }
-        setIsGenerating(false);
-    };
-
-    const handleExpand = async (alert: Alert) => {
-        if (expandedId === alert.id) {
-            setExpandedId(null);
-        } else {
-            setExpandedId(alert.id);
-            if (!alert.is_read) {
-                await markAlertRead(alert.id);
-                setAlerts(prev => prev.map(a => a.id === alert.id ? { ...a, is_read: true } : a));
-                window.dispatchEvent(new Event('alertsUpdated'));
-            }
+            notifyError(error, 'No se ha podido generar el análisis.');
+        } finally {
+            setGenerating(false);
         }
     };
 
-    const handleDismiss = async (id: number, e: React.MouseEvent) => {
-        e.stopPropagation();
-        await dismissAlert(id);
-        setAlerts(prev => prev.filter(a => a.id !== id));
-        window.dispatchEvent(new Event('alertsUpdated'));
+    const toggle = async (alert: Alert) => {
+        setOpen(open === alert.id ? null : alert.id);
+        if (alert.is_read) return;
+        try {
+            await markAlertRead(alert.id);
+            setAlerts(current => current?.map(a => a.id === alert.id ? { ...a, is_read: true } : a) ?? null);
+            changed();
+        } catch { /* se volverá a intentar al abrirlo otra vez */ }
     };
 
-    const getRelatedTransactions = (alert: Alert) => {
-        if (!alert.related_data) return [];
-
-        const { transaction_ids, category_id, category_ids } = alert.related_data;
-
-        if (transaction_ids && transaction_ids.length > 0) {
-            return transactions.filter(t => transaction_ids.includes(t.id));
-        }
-
-        if (category_id) {
-            return transactions.filter(t => t.category === category_id).slice(0, 10);
-        }
-
-        if (category_ids && category_ids.length > 0) {
-            return transactions.filter(t => category_ids.includes(t.category)).slice(0, 15);
-        }
-
-        return [];
-    };
-
-    const formatDate = (dateStr: string) => {
-        return new Date(dateStr).toLocaleDateString('es-ES', {
-            day: '2-digit',
-            month: 'short',
-            year: 'numeric'
-        });
-    };
-
-    const formatAmount = (amount: number) => {
-        return amount.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
-    };
-
-    const getAlertTypeColor = (type: string) => {
-        switch (type) {
-            case 'anomaly': return 'border-l-rose-500 bg-rose-500/5';
-            case 'insight': return 'border-l-blue-500 bg-blue-500/5';
-            case 'reminder': return 'border-l-amber-500 bg-amber-500/5';
-            case 'goal': return 'border-l-emerald-500 bg-emerald-500/5';
-            default: return 'border-l-slate-500';
+    const dismiss = async (id: number) => {
+        try {
+            await dismissAlert(id);
+            setAlerts(current => current?.filter(a => a.id !== id) ?? null);
+            changed();
+        } catch (error) {
+            notifyError(error, 'No se ha podido eliminar.');
         }
     };
-
-    const isLongMessage = (msg: string) => msg.length > 200;
-
-    if (loading) {
-        return (
-            <div className="flex items-center justify-center h-64">
-                <Loader2 className="w-8 h-8 animate-spin text-primary" />
-            </div>
-        );
-    }
 
     return (
-        <div className="space-y-8">
-            {/* Header */}
-            <div className="flex justify-between items-center">
-                <div>
-                    <h2 className="text-3xl font-sans font-bold text-foreground mb-1 tracking-tight">🧠 Insights IA</h2>
-                    <p className="text-muted-foreground font-medium mt-1">Análisis inteligente de tus finanzas</p>
-                </div>
-                <button
-                    onClick={handleGenerate}
-                    disabled={isGenerating}
-                    className="flex items-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 rounded-xl text-primary-foreground font-medium transition-all shadow-sm disabled:opacity-50"
-                >
-                    {isGenerating ? (
-                        <Loader2 className="w-5 h-5 animate-spin" />
-                    ) : (
-                        <Sparkles className="w-5 h-5" />
-                    )}
-                    {isGenerating ? 'Analizando...' : 'Generar Análisis'}
-                </button>
-            </div>
-
-            {/* Alerts List */}
-            {alerts.length === 0 ? (
-                <Card>
-                    <div className="py-16 text-center">
-                        <Sparkles className="w-16 h-16 mx-auto mb-4 text-muted" />
-                        <h3 className="text-xl font-semibold text-foreground mb-2">No hay insights todavía</h3>
-                        <p className="text-muted-foreground mb-6">Haz clic en "Generar Análisis" para obtener recomendaciones personalizadas</p>
-                        <button
-                            onClick={handleGenerate}
-                            disabled={isGenerating}
-                            className="px-6 py-2 bg-primary hover:bg-primary/90 rounded-xl text-primary-foreground font-medium transition-all shadow-sm"
-                        >
-                            Generar mi primer análisis
-                        </button>
-                    </div>
-                </Card>
-            ) : (
-                <div className="space-y-4">
-                    {alerts.map(alert => {
-                        const isExpanded = expandedId === alert.id;
-                        const relatedTx = getRelatedTransactions(alert);
-                        const longMessage = isLongMessage(alert.message);
-
-                        return (
-                            <div
-                                key={alert.id}
-                                className={`rounded-2xl border-l-4 ${getAlertTypeColor(alert.type)} border border-border/80 glass-card overflow-hidden transition-all ${!alert.is_read ? 'ring-1 ring-primary/30 shadow-sm' : ''
-                                    }`}
-                            >
-                                {/* Header - clickable to expand */}
-                                <div
-                                    onClick={() => handleExpand(alert)}
-                                    className="p-5 cursor-pointer hover:bg-accent/50 transition-all"
-                                >
-                                    <div className="flex items-start gap-4">
-                                        <span className="text-3xl flex-shrink-0">{alert.icon}</span>
-                                        <div className="flex-1 min-w-0">
-                                            <div className="flex justify-between items-start gap-2">
-                                                <h3 className={`font-semibold text-lg ${!alert.is_read ? 'text-foreground' : 'text-muted-foreground'}`}>
-                                                    {alert.title}
-                                                </h3>
-                                                <div className="flex items-center gap-2 flex-shrink-0">
-                                                    <span className="text-xs text-muted-foreground font-medium">
-                                                        {formatDate(alert.created_at)}
-                                                    </span>
-                                                    <button
-                                                        onClick={(e) => handleDismiss(alert.id, e)}
-                                                        className="p-1.5 hover:bg-accent rounded-lg transition-all"
-                                                        title="Eliminar"
-                                                    >
-                                                        <Trash2 className="w-4 h-4 text-muted-foreground hover:text-destructive" />
-                                                    </button>
-                                                </div>
-                                            </div>
-
-                                            {/* Message - truncated when collapsed, full when expanded */}
-                                            <div
-                                                className={`text-muted-foreground mt-3 whitespace-pre-wrap leading-relaxed ${!isExpanded && longMessage ? 'line-clamp-4' : ''}`}
-                                                dangerouslySetInnerHTML={{ __html: formatMessage(alert.message) }}
-                                            />
-
-                                            {/* Expand/collapse button */}
-                                            <button className="flex items-center gap-1 mt-4 text-sm font-medium text-primary hover:text-primary/80 transition-colors">
-                                                {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                                                {isExpanded ? 'Contraer' : (longMessage ? 'Ver mensaje completo' : 'Expandir')}
-                                                {relatedTx.length > 0 && !isExpanded && ` + ${relatedTx.length} transacciones`}
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {/* Expanded Content */}
-                                {isExpanded && (
-                                    <div className="border-t border-border bg-accent/30">
-                                        {/* Related Transactions */}
-                                        {relatedTx.length > 0 && (
-                                            <div className="p-4">
-                                                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">
-                                                    📊 Transacciones relacionadas ({relatedTx.length})
-                                                </h4>
-                                                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                                                    {relatedTx.map(tx => (
-                                                        <div
-                                                            key={tx.id}
-                                                            className="flex items-center justify-between p-3 bg-background border border-border shadow-sm rounded-xl hover:bg-accent transition-all gap-3"
-                                                        >
-                                                            <div className="flex items-center gap-3 min-w-0">
-                                                                <CategoryBadge
-                                                                    categoryName={tx.category_name}
-                                                                    parentCategoryName={tx.parent_category_name}
-                                                                    categoryColor={tx.category_color}
-                                                                    categoryIcon={tx.category_icon}
-                                                                    categoryId={tx.category}
-                                                                    variant="icon-only"
-                                                                    size="sm"
-                                                                />
-                                                                <div className="min-w-0">
-                                                                    <p className="text-sm font-medium text-foreground truncate">
-                                                                        {tx.description}
-                                                                    </p>
-                                                                    <div className="flex items-center gap-1.5 mt-0.5">
-                                                                        <span className="text-xs text-muted-foreground">{formatDate(tx.date)}</span>
-                                                                        <span className="text-xs text-muted-foreground">•</span>
-                                                                        <CategoryBadge
-                                                                            categoryName={tx.category_name}
-                                                                            parentCategoryName={tx.parent_category_name}
-                                                                            categoryColor={tx.category_color}
-                                                                            categoryIcon={tx.category_icon}
-                                                                            categoryId={tx.category}
-                                                                            size="xs"
-                                                                        />
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                            <span className={`font-semibold ml-3 whitespace-nowrap ${tx.amount < 0 ? 'text-destructive' : 'text-emerald-500'}`}>
-                                                                {formatAmount(parseFloat(tx.amount))}
-                                                            </span>
-                                                        </div>
-                                                    ))}
-                                                </div>
-
-                                                {onNavigateToTransactions && alert.related_data && (
-                                                    <button
-                                                        onClick={() => onNavigateToTransactions({
-                                                            categoryId: alert.related_data?.category_id,
-                                                            transactionIds: alert.related_data?.transaction_ids
-                                                        })}
-                                                        className="flex items-center gap-2 mt-4 text-sm font-medium text-primary hover:text-primary/80 transition-colors"
-                                                    >
-                                                        <ExternalLink size={14} />
-                                                        Ver todas en Transacciones
-                                                    </button>
-                                                )}
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-                        );
-                    })}
-                </div>
+        <div>
+            <PageHeader title="Insights IA" description="Avisos y análisis sobre tus gastos">
+                <Button icon={<Sparkles size={18} />} loading={generating} onClick={() => void generate()}>{generating ? 'Analizando…' : 'Analizar ahora'}</Button>
+            </PageHeader>
+            {!alerts && <Loader2 className="w-8 h-8 mx-auto my-20 animate-spin text-primary" />}
+            {alerts?.length === 0 && (
+                <p className="py-20 text-center text-muted-foreground bg-card border border-border rounded-2xl">Todavía no hay análisis. Pulsa «Analizar ahora» para crear el primero.</p>
             )}
+            <ul className="space-y-3">
+                {alerts?.map(alert => {
+                    const expanded = open === alert.id;
+                    const movements = related(alert, transactions);
+                    const needsConsent = alert.related_data?.type === 'consent_required';
+                    return (
+                        <li key={alert.id} className="relative bg-card border border-border rounded-2xl overflow-hidden">
+                            <span className={`absolute inset-y-0 left-0 w-1 ${ACCENT[alert.type] ?? 'bg-slate-500'}`} />
+                            <div className="flex items-start gap-2 p-4 pl-5">
+                                <button onClick={() => void toggle(alert)} aria-expanded={expanded} className="flex-1 min-w-0 text-left">
+                                    <span className="flex items-center gap-2">
+                                        <span aria-hidden>{alert.icon}</span>
+                                        <span className={`text-sm truncate ${alert.is_read ? 'font-medium' : 'font-bold'}`}>{alert.title}</span>
+                                        {!alert.is_read && <span className="w-2 h-2 rounded-full bg-primary shrink-0" aria-label="Sin leer" />}
+                                        <ChevronDown size={16} className={`shrink-0 text-muted-foreground transition-transform ${expanded ? 'rotate-180' : ''}`} />
+                                    </span>
+                                    <span className={`block mt-2 text-sm text-muted-foreground whitespace-pre-wrap leading-relaxed ${expanded ? '' : 'line-clamp-3'}`}><RichText text={alert.message} /></span>
+                                    <span className="block mt-2 text-xs text-muted-foreground">{formatDay(alert.created_at)}</span>
+                                </button>
+                                <button onClick={() => void dismiss(alert.id)} aria-label={`Eliminar «${alert.title}»`} className="p-2 rounded-lg text-muted-foreground hover:text-destructive hover:bg-secondary"><Trash2 size={16} /></button>
+                            </div>
+                            {needsConsent && (
+                                <div className="px-5 pb-4"><Button size="sm" variant="outline" onClick={() => onNavigate('privacy')}>Activar en Privacidad</Button></div>
+                            )}
+                            {expanded && movements.length > 0 && (
+                                <ul className="border-t border-border/60 px-5 py-2 divide-y divide-border/60">
+                                    {movements.map(t => (
+                                        <li key={t.id} className="flex items-center gap-3 py-2.5 text-sm">
+                                            <span className="flex-1 min-w-0 truncate font-medium">{t.description}</span>
+                                            <span className="text-xs text-muted-foreground whitespace-nowrap">{formatDay(t.date)}</span>
+                                            <span className="font-semibold tabular-nums whitespace-nowrap">{formatSigned(t)}</span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </li>
+                    );
+                })}
+            </ul>
         </div>
     );
 }

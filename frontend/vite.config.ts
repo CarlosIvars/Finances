@@ -8,15 +8,15 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.ico', 'robots.txt', 'icons/*.png'],
+      includeAssets: ['favicon.ico', 'icons/*.png'],
       manifest: {
-        name: 'Finanzas Personales',
-        short_name: 'Finanzas',
+        name: 'FinancIAs',
+        short_name: 'FinancIAs',
+        lang: 'es',
         description: 'Gestiona tus finanzas personales con IA',
         theme_color: '#0b1120',
         background_color: '#0b1120',
         display: 'standalone',
-        orientation: 'portrait',
         start_url: '/',
         icons: [
           {
@@ -38,10 +38,14 @@ export default defineConfig({
         ]
       },
       workbox: {
+        // Estas rutas son del servidor: sin esto, el service worker respondería con la app.
+        navigateFallbackDenylist: [/^\/api\//, /^\/admin\//, /^\/static\//],
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         runtimeCaching: [
           {
-            urlPattern: /^https?:\/\/.*\/api\/.*/i,
+            // Consulta sin conexión. Nunca se guardan sesiones, facturas ni exportaciones.
+            urlPattern: ({ url, request }) => request.method === 'GET'
+              && /^\/api\/(transactions|categories|budgets|accounts|alerts)\//.test(url.pathname),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'api-cache',
@@ -59,7 +63,7 @@ export default defineConfig({
     })
   ],
   server: {
-    allowedHosts: true,
+    allowedHosts: ['.trycloudflare.com'],
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8000',

@@ -141,6 +141,11 @@ class GoogleCallbackView(APIView):
             else:
                 # Comprobar si ya existe un usuario por email verificado
                 existing_user = User.objects.filter(email__iexact=email).first()
+                if request.user.is_authenticated and (
+                    existing_user is None or existing_user.pk != request.user.pk
+                ):
+                    # Vinculando desde una sesión abierta: no cambiar de cuenta sin avisar.
+                    return redirect(f"{frontend_url}/?auth_error=email_mismatch")
                 if existing_user:
                     profile, _ = UserProfile.objects.get_or_create(user=existing_user)
                     # SECURITY: el registro local no verifica el email. Si nos fiáramos, quien se

@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
-import { PieChart, User, Lock, Mail, ShieldAlert } from 'lucide-react';
+import { User, Lock, Mail, ShieldAlert } from 'lucide-react';
 import { TermsModal } from '../components/TermsModal';
+import { errorMessage } from '../lib/notify';
+import { authService, type AuthUser } from '../services/api';
 
 interface RegisterPageProps {
-    onRegister: (token: string) => void;
+    onRegister: (user: AuthUser) => void;
     onGoToLogin: () => void;
 }
 
@@ -50,38 +52,9 @@ export function RegisterPage({ onRegister, onGoToLogin }: RegisterPageProps) {
         setLoading(true);
 
         try {
-            const response = await fetch('/api/register/', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    username: formData.username,
-                    email: formData.email,
-                    password: formData.password,
-                    password_confirm: formData.password_confirm,
-                    accept_terms: acceptTerms
-                }),
-            });
-
-            const data = await response.json();
-
-            if (!response.ok) {
-                // Formatting backend errors
-                let errorMsg = 'Error al registrar usuario.';
-                if (typeof data === 'object') {
-                    const firstErrorKey = Object.keys(data)[0];
-                    if (data[firstErrorKey] && data[firstErrorKey][0]) {
-                        errorMsg = data[firstErrorKey][0];
-                    }
-                }
-                throw new Error(errorMsg);
-            }
-
-            // Successful registration returns tokens via auto-login
-            localStorage.setItem('access_token', data.access);
-            localStorage.setItem('refresh_token', data.refresh);
-            onRegister(data.access);
-        } catch (err: any) {
-            setError(err.message || 'Fallo de conexión.');
+            onRegister(await authService.register({ ...formData, accept_terms: acceptTerms }));
+        } catch (err) {
+            setError(errorMessage(err, 'No se ha podido crear la cuenta.'));
         } finally {
             setLoading(false);
         }
@@ -112,12 +85,14 @@ export function RegisterPage({ onRegister, onGoToLogin }: RegisterPageProps) {
                 <Card>
                     <form onSubmit={handleSubmit} className="space-y-4">
                         <div>
-                            <label className="block text-sm font-medium text-foreground mb-1.5">Usuario</label>
+                            <label htmlFor="register-username" className="block text-sm font-medium text-foreground mb-1.5">Usuario</label>
                             <div className="relative">
                                 <User className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={18} />
                                 <input
                                     type="text"
+                                    id="register-username"
                                     name="username"
+                                    autoComplete="username"
                                     value={formData.username}
                                     onChange={handleChange}
                                     placeholder="Nombre de usuario"
@@ -129,12 +104,14 @@ export function RegisterPage({ onRegister, onGoToLogin }: RegisterPageProps) {
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium text-foreground mb-1.5">Correo Electrónico</label>
+                            <label htmlFor="register-email" className="block text-sm font-medium text-foreground mb-1.5">Correo electrónico</label>
                             <div className="relative">
                                 <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={18} />
                                 <input
                                     type="email"
+                                    id="register-email"
                                     name="email"
+                                    autoComplete="email"
                                     value={formData.email}
                                     onChange={handleChange}
                                     placeholder="correo@ejemplo.com"
@@ -145,12 +122,14 @@ export function RegisterPage({ onRegister, onGoToLogin }: RegisterPageProps) {
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium text-foreground mb-1.5">Contraseña</label>
+                            <label htmlFor="register-password" className="block text-sm font-medium text-foreground mb-1.5">Contraseña</label>
                             <div className="relative">
                                 <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={18} />
                                 <input
                                     type="password"
+                                    id="register-password"
                                     name="password"
+                                    autoComplete="new-password"
                                     value={formData.password}
                                     onChange={handleChange}
                                     placeholder="Mínimo 8 caracteres"
@@ -162,12 +141,14 @@ export function RegisterPage({ onRegister, onGoToLogin }: RegisterPageProps) {
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium text-foreground mb-1.5">Confirmar Contraseña</label>
+                            <label htmlFor="register-password_confirm" className="block text-sm font-medium text-foreground mb-1.5">Repite la contraseña</label>
                             <div className="relative">
                                 <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={18} />
                                 <input
                                     type="password"
+                                    id="register-password_confirm"
                                     name="password_confirm"
+                                    autoComplete="new-password"
                                     value={formData.password_confirm}
                                     onChange={handleChange}
                                     placeholder="Repetir contraseña"

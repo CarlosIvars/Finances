@@ -2,17 +2,29 @@ import { useState } from 'react';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { User, Lock, AlertCircle } from 'lucide-react';
-import { authService } from '../services/api';
+import { errorMessage } from '../lib/notify';
+import { authService, type AuthUser } from '../services/api';
+
+const GOOGLE_ERRORS: Record<string, string> = {
+    link_required: 'Ya hay una cuenta con ese correo. Entra con tu contraseña y vincula Google desde Privacidad.',
+    access_denied: 'Has cancelado el acceso con Google.',
+};
+
+/** Resultado de volver de Google, que llega en la dirección. */
+function initialError(): string {
+    const code = new URLSearchParams(window.location.search).get('auth_error');
+    return code ? GOOGLE_ERRORS[code] ?? 'No se ha podido entrar con Google.' : '';
+}
 
 interface LoginPageProps {
-    onLogin: (token?: string) => void;
+    onLogin: (user: AuthUser) => void;
     onGoToRegister: () => void;
 }
 
 export function LoginPage({ onLogin, onGoToRegister }: LoginPageProps) {
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
-    const [error, setError] = useState('');
+    const [error, setError] = useState(initialError);
     const [loading, setLoading] = useState(false);
 
     const handleSubmit = async (e: React.FormEvent) => {
@@ -21,11 +33,11 @@ export function LoginPage({ onLogin, onGoToRegister }: LoginPageProps) {
         setLoading(true);
 
         try {
-            await authService.login(username, password);
-            onLogin();
-        } catch (err: any) {
-            const msg = err.response?.data?.error || err.message || 'Error al iniciar sesión';
-            setError(msg);
+            const { user } = await authService.login(username.trim(), password);
+            if (window.location.search) window.history.replaceState({}, '', '/');
+            onLogin(user);
+        } catch (err) {
+            setError(errorMessage(err, 'No se ha podido iniciar sesión.'));
         } finally {
             setLoading(false);
         }
@@ -37,8 +49,8 @@ export function LoginPage({ onLogin, onGoToRegister }: LoginPageProps) {
         try {
             const url = await authService.getGoogleLoginUrl();
             window.location.href = url;
-        } catch (err: any) {
-            setError(err.response?.data?.error || err.message || 'Error al conectar con Google');
+        } catch (err) {
+            setError(errorMessage(err, 'El acceso con Google no está disponible.'));
             setLoading(false);
         }
     };
@@ -68,14 +80,16 @@ export function LoginPage({ onLogin, onGoToRegister }: LoginPageProps) {
                 <Card>
                     <form onSubmit={handleSubmit} className="space-y-5">
                         <div>
-                            <label className="block text-sm font-medium text-foreground mb-1.5">Usuario</label>
+                            <label htmlFor="login-user" className="block text-sm font-medium text-foreground mb-1.5">Usuario o correo</label>
                             <div className="relative">
                                 <User className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={18} />
                                 <input
+                                    id="login-user"
                                     type="text"
+                                    autoComplete="username"
+                                    autoCapitalize="none"
                                     value={username}
                                     onChange={(e) => setUsername(e.target.value)}
-                                    placeholder="admin"
                                     className="w-full pl-10 pr-4 py-2.5 bg-background border border-border rounded-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-sm text-sm"
                                     required
                                 />
@@ -83,14 +97,15 @@ export function LoginPage({ onLogin, onGoToRegister }: LoginPageProps) {
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium text-foreground mb-1.5">Contraseña</label>
+                            <label htmlFor="login-password" className="block text-sm font-medium text-foreground mb-1.5">Contraseña</label>
                             <div className="relative">
                                 <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" size={18} />
                                 <input
+                                    id="login-password"
                                     type="password"
+                                    autoComplete="current-password"
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
-                                    placeholder="••••••••"
                                     className="w-full pl-10 pr-4 py-2.5 bg-background border border-border rounded-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-sm text-sm"
                                     required
                                 />
@@ -98,14 +113,14 @@ export function LoginPage({ onLogin, onGoToRegister }: LoginPageProps) {
                         </div>
 
                         {error && (
-                            <div className="flex items-center gap-2 p-3 bg-destructive/10 border border-destructive/20 rounded-xl text-destructive text-sm font-medium">
+                            <div role="alert" className="flex items-center gap-2 p-3 bg-destructive/10 border border-destructive/20 rounded-xl text-destructive text-sm font-medium">
                                 <AlertCircle size={16} />
                                 {error}
                             </div>
                         )}
 
                         <Button type="submit" className="w-full" size="lg" loading={loading}>
-                            Iniciar Sesión
+                            Iniciar sesión
                         </Button>
 
                         <div className="relative my-4">

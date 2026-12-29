@@ -108,11 +108,12 @@ class SecurityHeadersMiddleware:
         # Content-Security-Policy (CSP)
         csp = (
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; "
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "img-src 'self' data: https: blob:; "
+            "img-src 'self' data: blob:; "
             "font-src 'self' data: https://fonts.gstatic.com; "
-            "connect-src 'self' https://accounts.google.com https://oauth2.googleapis.com; "
+            "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; "
+            "frame-src 'self'; "
             "object-src 'none'; "
             "base-uri 'self'; "
             "frame-ancestors 'none'; "

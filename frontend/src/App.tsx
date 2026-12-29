@@ -1,194 +1,194 @@
-import { useState, useEffect } from 'react'
-import { getTransactions, authService } from './services/api';
-import { startAutoSync, stopAutoSync } from './services/syncService';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import { authService, getTransactions, type AuthUser, type Transaction } from './services/api';
+import { clearPrivateCaches } from './services/offlineStore';
+import { startAutoSync } from './services/syncService';
+import { notify, notifyError } from './lib/notify';
+import { useTab } from './lib/routes';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { TransactionForm } from './components/TransactionForm';
+import { Toaster } from './components/ui/Toaster';
 import { Layout } from './components/layout/Layout';
-import { Dashboard } from './pages/Dashboard';
-import { TransactionsPage } from './pages/TransactionsPage';
-import { ImportPage } from './pages/ImportPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
-import { AnalyticsPage } from './pages/AnalyticsPage';
-import { InsightsPage } from './pages/InsightsPage';
-import { BudgetPage } from './pages/BudgetPage';
-import { CategoriesPage } from './pages/CategoriesPage';
-import { PrivacyPage } from './pages/PrivacyPage';
-import { BankingPage } from './pages/BankingPage';
-import { TaxPage } from './pages/TaxPage';
-import { DocumentsPage } from './pages/DocumentsPage';
-import { QuickExpenseForm } from './components/QuickExpenseForm';
-import { Loader2 } from 'lucide-react';
 
-function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [authView, setAuthView] = useState<'login' | 'register'>('login');
-  const [checkingAuth, setCheckingAuth] = useState(true);
-  const [activeTab, setActiveTab] = useState(() => {
-    if (typeof window !== 'undefined') {
-      if (window.location.pathname.includes('banking') || window.location.search.includes('connection')) {
-        if (window.location.pathname !== '/') {
-          window.history.replaceState({}, '', '/' + window.location.search);
-        }
-        return 'banking';
-      }
-      if (window.location.search.includes('tab=documents') || window.location.search.includes('gmail_connected')) {
-        return 'documents';
-      }
-      if (window.location.search.includes('tab=tax')) {
-        return 'tax';
-      }
-    }
-    return 'dashboard';
-  });
-  const [stats, setStats] = useState({ income: 0, expense: 0, balance: 0 });
-  const [transactions, setTransactions] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+// Cada sección se descarga al abrirla: la primera carga es mucho más ligera.
+const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage').then(m => ({ default: m.AnalyticsPage })));
+const BankingPage = lazy(() => import('./pages/BankingPage').then(m => ({ default: m.BankingPage })));
+const BudgetPage = lazy(() => import('./pages/BudgetPage').then(m => ({ default: m.BudgetPage })));
+const CategoriesPage = lazy(() => import('./pages/CategoriesPage').then(m => ({ default: m.CategoriesPage })));
+const Dashboard = lazy(() => import('./pages/Dashboard').then(m => ({ default: m.Dashboard })));
+const DocumentsPage = lazy(() => import('./pages/DocumentsPage').then(m => ({ default: m.DocumentsPage })));
+const ImportPage = lazy(() => import('./pages/ImportPage').then(m => ({ default: m.ImportPage })));
+const InsightsPage = lazy(() => import('./pages/InsightsPage').then(m => ({ default: m.InsightsPage })));
+const PrivacyPage = lazy(() => import('./pages/PrivacyPage').then(m => ({ default: m.PrivacyPage })));
+const TaxPage = lazy(() => import('./pages/TaxPage').then(m => ({ default: m.TaxPage })));
+const TransactionsPage = lazy(() => import('./pages/TransactionsPage').then(m => ({ default: m.TransactionsPage })));
 
-  // Check if user is already logged in (BFF session check or legacy token)
-  useEffect(() => {
-    const checkSession = async () => {
-      try {
-        const authStatus = await authService.getAuthStatus();
-        if (authStatus.authenticated) {
-          setIsAuthenticated(true);
-        } else if (localStorage.getItem('access_token')) {
-          setIsAuthenticated(true);
-        } else {
-          setIsAuthenticated(false);
-        }
-      } catch {
-        setIsAuthenticated(false);
-      } finally {
-        setCheckingAuth(false);
-      }
-    };
-    checkSession();
-  }, []);
+const LAST_USER_KEY = 'financias_user';
 
-  // Start auto-sync when authenticated (includes 1h cron)
-  useEffect(() => {
-    if (isAuthenticated) {
-      startAutoSync();
-      return () => {
-        stopAutoSync();
-      };
-    }
-  }, [isAuthenticated]);
-
-  const handleLogin = (_token?: string) => {
-    setIsAuthenticated(true);
-  };
-
-  const handleLogout = async () => {
-    try {
-      await authService.logout();
-    } catch (e) {
-      console.error("Error logging out", e);
-    }
-    setIsAuthenticated(false);
-  };
-
-  const fetchData = async () => {
-    try {
-      const data = await getTransactions();
-      setTransactions(data);
-      calculateStats(data);
-    } catch (error) {
-      console.error("Error fetching data", error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const calculateStats = (data: any[]) => {
-    let inc = 0;
-    let exp = 0;
-    data.forEach(t => {
-      const amt = parseFloat(t.amount);
-      if (t.type === 'income') inc += amt;
-      else if (t.type === 'expense') exp += Math.abs(amt);
-    });
-    setStats({ income: inc, expense: exp, balance: inc - exp });
-  };
-
-  useEffect(() => {
-    if (isAuthenticated) {
-      fetchData();
-    }
-  }, [isAuthenticated]);
-
-  // Show loading while checking auth
-  if (checkingAuth) {
-    return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
+const Spinner = () => (
+    <div className="min-h-[50vh] flex items-center justify-center" role="status" aria-label="Cargando">
         <Loader2 className="animate-spin w-10 h-10 text-primary" />
-      </div>
-    );
-  }
+    </div>
+);
 
-  // Show login/register if not authenticated
-  if (!isAuthenticated) {
-    if (authView === 'register') {
-      return <RegisterPage 
-                onRegister={handleLogin} 
-                onGoToLogin={() => setAuthView('login')} 
-             />;
+/** Último usuario con sesión, para poder abrir la app sin conexión. No contiene credenciales. */
+function rememberedUser(): AuthUser | null {
+    try {
+        return JSON.parse(localStorage.getItem(LAST_USER_KEY) || 'null');
+    } catch {
+        return null;
     }
-    return <LoginPage 
-              onLogin={handleLogin} 
-              onGoToRegister={() => setAuthView('register')} 
-           />;
-  }
-
-  const renderContent = () => {
-    if (loading) {
-      return (
-        <div className="h-full flex items-center justify-center text-blue-500">
-          <Loader2 className="animate-spin w-10 h-10" />
-        </div>
-      );
-    }
-
-    switch (activeTab) {
-      case 'dashboard':
-        return <Dashboard stats={stats} transactions={transactions} />;
-      case 'banking':
-        return <BankingPage />;
-      case 'transactions':
-        return <TransactionsPage transactions={transactions} onTransactionUpdated={fetchData} />;
-      case 'documents':
-        return <DocumentsPage />;
-      case 'tax':
-        return <TaxPage />;
-      case 'categories':
-        return <CategoriesPage />;
-      case 'analytics':
-        return <AnalyticsPage transactions={transactions} />;
-      case 'budget':
-        return <BudgetPage />;
-      case 'insights':
-        return <InsightsPage />;
-      case 'import':
-        return <ImportPage />;
-      case 'privacy':
-        return <PrivacyPage onLogout={handleLogout} />;
-      default:
-        return (
-          <div className="flex flex-col items-center justify-center h-full text-slate-500">
-            <h2 className="text-2xl font-bold mb-2">Próximamente</h2>
-            <p>Esta funcionalidad ({activeTab}) está en desarrollo.</p>
-          </div>
-        );
-    }
-  };
-
-  return (
-    <>
-      <Layout activeTab={activeTab} onTabChange={setActiveTab} onLogout={handleLogout}>
-        {renderContent()}
-      </Layout>
-      <QuickExpenseForm onTransactionAdded={fetchData} />
-    </>
-  )
 }
 
-export default App
+function App() {
+    const [user, setUser] = useState<AuthUser | null>(null);
+    const [checking, setChecking] = useState(true);
+    const [authView, setAuthView] = useState<'login' | 'register'>('login');
+    const [tab, navigate] = useTab();
+    const [transactions, setTransactions] = useState<Transaction[] | null>(null);
+    const [loadFailed, setLoadFailed] = useState(false);
+    const [adding, setAdding] = useState(false);
+    const hasData = useRef(false);
+
+    const enter = useCallback((next: AuthUser) => {
+        localStorage.setItem(LAST_USER_KEY, JSON.stringify(next));
+        setUser(next);
+    }, []);
+
+    const leave = useCallback(async () => {
+        localStorage.removeItem(LAST_USER_KEY);
+        hasData.current = false;
+        setUser(null);
+        setTransactions(null);
+        setAuthView('login');
+        await clearPrivateCaches();
+    }, []);
+
+    useEffect(() => {
+        // Tokens que guardaban versiones anteriores: ya no se usan.
+        localStorage.removeItem('access_token');
+        localStorage.removeItem('refresh_token');
+        authService.getAuthStatus()
+            .then(status => { if (status.authenticated && status.user) enter(status.user); })
+            .catch(error => {
+                // Sin respuesta del servidor (sin conexión) se abre con los datos guardados.
+                const remembered = rememberedUser();
+                if (!error.response && remembered) setUser(remembered);
+            })
+            .finally(() => setChecking(false));
+    }, [enter]);
+
+    const reload = useCallback(async () => {
+        try {
+            setTransactions(await getTransactions());
+            hasData.current = true;
+            setLoadFailed(false);
+        } catch (error) {
+            // Con datos en pantalla se conservan: un fallo de red no debe mostrarlo todo a cero.
+            if (hasData.current) notifyError(error, 'No se han podido actualizar los movimientos.');
+            else setLoadFailed(true);
+        }
+    }, []);
+
+    useEffect(() => {
+        // Vuelta de Google con la sesión ya abierta (vincular cuenta)
+        const params = new URLSearchParams(window.location.search);
+        if (!user || (!params.has('auth_error') && !params.has('login_success'))) return;
+        if (params.has('auth_error')) {
+            notify('error', params.get('auth_error') === 'email_mismatch'
+                ? 'Esa cuenta de Google tiene un correo distinto al tuyo. No se ha vinculado.'
+                : 'No se ha podido completar el acceso con Google.');
+        }
+        window.history.replaceState({}, '', window.location.pathname);
+    }, [user]);
+
+    useEffect(() => {
+        const onExpired = () => {
+            if (!user) return;
+            void leave();
+            notify('info', 'Tu sesión ha caducado. Vuelve a entrar.');
+        };
+        window.addEventListener('sessionExpired', onExpired);
+        return () => window.removeEventListener('sessionExpired', onExpired);
+    }, [user, leave]);
+
+    const userId = user?.id;
+    useEffect(() => {
+        if (userId === undefined) return;
+        const onChange = () => { void reload(); };
+        window.addEventListener('transactionsChanged', onChange);
+        onChange();
+        const stop = startAutoSync(userId);
+        return () => {
+            window.removeEventListener('transactionsChanged', onChange);
+            stop();
+        };
+    }, [userId, reload]);
+
+    const handleLogout = async () => {
+        try {
+            await authService.logout();
+        } catch (error) {
+            // Sin cerrar la sesión en el servidor no se puede decir que está cerrada.
+            notifyError(error, 'No se ha podido cerrar la sesión.');
+            return;
+        }
+        await leave();
+    };
+
+    if (checking) return <Spinner />;
+
+    if (!user) {
+        return (
+            <>
+                {authView === 'register'
+                    ? <RegisterPage onRegister={enter} onGoToLogin={() => setAuthView('login')} />
+                    : <LoginPage onLogin={enter} onGoToRegister={() => setAuthView('register')} />}
+                <Toaster />
+            </>
+        );
+    }
+
+    const renderContent = () => {
+        if (loadFailed && !transactions) {
+            return (
+                <div role="alert" className="py-20 text-center">
+                    <h2 className="text-xl font-bold mb-2">No se han podido cargar tus movimientos</h2>
+                    <p className="text-muted-foreground mb-6">Comprueba tu conexión y vuelve a intentarlo.</p>
+                    <button onClick={() => void reload()} className="px-5 py-2.5 rounded-xl bg-primary text-primary-foreground font-medium">
+                        Reintentar
+                    </button>
+                </div>
+            );
+        }
+        if (!transactions) return <Spinner />;
+
+        switch (tab) {
+            case 'transactions': return <TransactionsPage transactions={transactions} onChanged={reload} />;
+            case 'budget': return <BudgetPage transactions={transactions} />;
+            case 'analytics': return <AnalyticsPage transactions={transactions} />;
+            case 'insights': return <InsightsPage transactions={transactions} onNavigate={navigate} />;
+            case 'banking': return <BankingPage onChanged={reload} />;
+            case 'documents': return <DocumentsPage transactions={transactions} onChanged={reload} />;
+            case 'tax': return <TaxPage transactions={transactions} />;
+            case 'categories': return <CategoriesPage onChanged={reload} />;
+            case 'import': return <ImportPage onImported={reload} onNavigate={navigate} />;
+            case 'privacy': return <PrivacyPage onAccountDeleted={leave} />;
+            default: return <Dashboard transactions={transactions} onNavigate={navigate} onAdd={() => setAdding(true)} />;
+        }
+    };
+
+    return (
+        <>
+            <Layout activeTab={tab} onTabChange={navigate} onLogout={handleLogout} onAdd={() => setAdding(true)} userName={user.first_name || user.username}>
+                <ErrorBoundary key={tab}><Suspense fallback={<Spinner />}>{renderContent()}</Suspense></ErrorBoundary>
+            </Layout>
+            {adding && <TransactionForm onClose={() => setAdding(false)} onSaved={reload} />}
+            <Toaster />
+        </>
+    );
+}
+
+export default App;

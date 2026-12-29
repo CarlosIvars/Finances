@@ -21,6 +21,12 @@ from .models import Transaction, Category, Alert, UserConsent
 logger = logging.getLogger('api')
 
 
+
+def euros(value) -> str:
+    """Importe en formato español: 1922.8 -> '1.922,80 €'."""
+    return f'{abs(float(value)):,.2f}'.replace(',', '_').replace('.', ',').replace('_', '.') + ' €'
+
+
 def clean_llm_response(text: str) -> str:
     """
     Limpia la respuesta del LLM eliminando tokens de razonamiento.
@@ -338,7 +344,7 @@ def generate_insights_heuristic(user: User) -> List[Dict]:
         
         insights.append({
             'message': f"💰 Tu mayor gasto es en **{top['category__name'] or 'Sin categoría'}**: "
-                      f"{abs(top['total']):.2f}€ en {top['count']} transacciones.",
+                      f"{euros(top['total'])} en {top['count']} transacciones.",
             'related_data': {
                 'type': 'top_category',
                 'category_id': cat_id,
@@ -354,10 +360,12 @@ def generate_insights_heuristic(user: User) -> List[Dict]:
         diff = curr - prev
         pct = (diff / prev * 100) if prev > 0 else 0
         
-        if diff > 0:
-            msg = f"📈 Este mes llevas gastado un **{pct:.0f}% más** que en todo el anterior ({curr:.2f}€ vs {prev:.2f}€)."
+        if abs(pct) < 1:
+            msg = f"⚖️ Este mes llevas gastado casi lo mismo que en todo el anterior ({euros(curr)} vs {euros(prev)})."
+        elif diff > 0:
+            msg = f"📈 Este mes llevas gastado un **{pct:.0f}% más** que en todo el anterior ({euros(curr)} vs {euros(prev)})."
         else:
-            msg = f"📉 Este mes llevas gastado un **{abs(pct):.0f}% menos** que en todo el anterior ({curr:.2f}€ vs {prev:.2f}€)."
+            msg = f"📉 Este mes llevas gastado un **{abs(pct):.0f}% menos** que en todo el anterior ({euros(curr)} vs {euros(prev)})."
         
         insights.append({
             'message': msg,
@@ -374,7 +382,7 @@ def generate_insights_heuristic(user: User) -> List[Dict]:
         recurring_descs = [r['description'] for r in summary['recurring'][:5]]
         
         insights.append({
-            'message': f"🔄 Tienes gastos recurrentes que suman **{total_recurring:.2f}€**. "
+            'message': f"🔄 Tienes gastos recurrentes que suman **{euros(total_recurring)}**. "
                       f"Revisa si todos son necesarios.",
             'related_data': {
                 'type': 'recurring',
@@ -410,8 +418,8 @@ def create_alerts_from_insights(user: User) -> int:
             type='anomaly',
             icon='⚠️',
             title=f'Gasto inusual en {anomaly["category"]}',
-            message=f'Detectamos un gasto de {abs(anomaly["amount"]):.2f}€, '
-                    f'que es {anomaly["ratio"]:.1f}x tu media de {abs(anomaly["avg"]):.2f}€.',
+            message=f'Detectamos un gasto de {euros(anomaly["amount"])}, '
+                    f'que es {anomaly["ratio"]:.1f}x tu media de {euros(anomaly["avg"])}.',
             related_data={
                 'type': 'anomaly',
                 'category_id': anomaly['category_id'],
@@ -551,7 +559,7 @@ Necesito un plan concreto para reducir mis gastos y cumplir mi presupuesto el pr
     
     try:
         over_budget_text = "\n".join([
-            f"- {ob['category']}: excedido en {ob['excess']:.2f}€"
+            f"- {ob['category']}: excedido en {euros(ob['excess'])}"
             for ob in over_budget
         ]) or "Ninguna (¡bien hecho!)"
         
@@ -596,7 +604,7 @@ def generate_budget_advice_heuristic(user, month) -> str:
     
     advice = ["📊 **Análisis de tu presupuesto:**\n"]
     for ob in over_budget[:3]:
-        advice.append(f"⚠️ **{ob['category']}**: Excedido en {ob['excess']:.2f}€ ({ob['percentage']:.0f}% sobre el presupuesto)")
+        advice.append(f"⚠️ **{ob['category']}**: Excedido en {euros(ob['excess'])} ({ob['percentage']:.0f} % sobre el presupuesto)")
     
     advice.append("\n💡 **Consejos:**")
     advice.append("1. Revisa los gastos de las categorías excedidas")

@@ -1,21 +1,5 @@
-import {
-    getUnsyncedTransactions,
-    markTransactionSynced,
-    getSyncQueue,
-    removeSyncQueueItem,
-    isOnline,
-    onConnectivityChange,
-    cacheCategories,
-    getCachedCategories
-} from './offlineStore';
-import { createTransaction, getCategories, getTransactions } from './api';
-import type { SyncConflictItem } from '../components/MergeEditorModal';
-
-let isSyncing = false;
-let syncListeners: ((status: SyncStatus) => void)[] = [];
-let conflictListeners: ((conflict: SyncConflictItem | null) => void)[] = [];
-let activeConflict: SyncConflictItem | null = null;
-let pendingConflictQueue: SyncConflictItem[] = [];
+import { addPending, cacheCategories, getCachedCategories, getPending, removePending, type PendingTransaction } from './offlineStore';
+import { getCategories, pushPending, type Category } from './api';
 
 export interface SyncStatus {
     isSyncing: boolean;
@@ -24,308 +8,87 @@ export interface SyncStatus {
     error: string | null;
 }
 
-let currentStatus: SyncStatus = {
-    isSyncing: false,
-    pendingCount: 0,
-    lastSyncTime: null,
-    error: null,
-};
+let userId: number | null = null;
+let status: SyncStatus = { isSyncing: false, pendingCount: 0, lastSyncTime: null, error: null };
+const listeners = new Set<(status: SyncStatus) => void>();
 
-function notifyListeners() {
-    syncListeners.forEach(listener => listener(currentStatus));
+function update(changes: Partial<SyncStatus>) {
+    status = { ...status, ...changes };
+    listeners.forEach(listener => listener(status));
 }
 
-function notifyConflictListeners() {
-    conflictListeners.forEach(listener => listener(activeConflict));
+export function subscribeSyncStatus(listener: (status: SyncStatus) => void): () => void {
+    listeners.add(listener);
+    listener(status);
+    return () => { listeners.delete(listener); };
 }
 
-export function subscribeSyncStatus(callback: (status: SyncStatus) => void): () => void {
-    syncListeners.push(callback);
-    callback(currentStatus);
-    return () => {
-        syncListeners = syncListeners.filter(l => l !== callback);
-    };
-}
+/**
+ * Sube los movimientos guardados sin conexión. Cada uno lleva un identificador propio, así que
+ * reintentarlo no lo duplica y nunca se confunde con otro de igual fecha e importe.
+ */
+export async function syncPending(): Promise<number> {
+    if (status.isSyncing || userId === null) return 0;
+    const pending = await getPending(userId);
+    update({ pendingCount: pending.length });
+    if (!navigator.onLine) return 0;
 
-export function subscribeSyncConflict(callback: (conflict: SyncConflictItem | null) => void): () => void {
-    conflictListeners.push(callback);
-    callback(activeConflict);
-    return () => {
-        conflictListeners = conflictListeners.filter(l => l !== callback);
-    };
-}
-
-export function getSyncStatus(): SyncStatus {
-    return currentStatus;
-}
-
-export function getActiveConflict(): SyncConflictItem | null {
-    return activeConflict;
-}
-
-// Resolver conflicto desde el Merge Editor
-export async function resolveActiveConflict(choice: 'local' | 'server'): Promise<void> {
-    if (!activeConflict) return;
-
-    const conflict = activeConflict;
-    const localId = String(conflict.id);
-
+    update({ isSyncing: true, error: null });
+    let uploaded = 0;
+    let error: string | null = null;
     try {
-        if (choice === 'local') {
-            // Se fuerza la versión local enviándola como nueva o actualizando en el servidor
-            await createTransaction({
-                description: conflict.local.description,
-                amount: conflict.local.amount,
-                category: conflict.local.category_id || undefined,
-                date: conflict.local.date,
-                type: conflict.local.type || 'expense',
-                account: 1,
-            });
-            await markTransactionSynced(localId);
-        } else {
-            // Se acepta la versión del servidor: se marca la versión local como sincronizada/resuelta
-            await markTransactionSynced(localId);
-        }
-    } catch (err) {
-        console.error('Error al resolver conflicto:', err);
-    } finally {
-        // Pasar al siguiente conflicto si existe en la cola
-        if (pendingConflictQueue.length > 0) {
-            activeConflict = pendingConflictQueue.shift() || null;
-        } else {
-            activeConflict = null;
-        }
-        notifyConflictListeners();
-        await updatePendingCount();
-    }
-}
-
-export function dismissConflict(): void {
-    if (pendingConflictQueue.length > 0) {
-        activeConflict = pendingConflictQueue.shift() || null;
-    } else {
-        activeConflict = null;
-    }
-    notifyConflictListeners();
-}
-
-// Sincronización Bidireccional con Detección de Conflictos
-export async function performFullBidirectionalSync(): Promise<{ success: number; failed: number; conflicts: number }> {
-    if (isSyncing || !isOnline()) {
-        return { success: 0, failed: 0, conflicts: 0 };
-    }
-
-    isSyncing = true;
-    currentStatus = { ...currentStatus, isSyncing: true, error: null };
-    notifyListeners();
-
-    let success = 0;
-    let failed = 0;
-    let conflictsFound = 0;
-
-    try {
-        // 1. Sincronizar catálogo de categorías bidireccionalmente
-        await syncCategories();
-
-        // 2. Obtener datos del servidor para contrastar
-        let serverTxs: any[] = [];
-        try {
-            serverTxs = await getTransactions();
-        } catch (err) {
-            console.warn('No se pudieron descargar transacciones del servidor:', err);
-        }
-
-        // 3. Revisar transacciones locales pendientes
-        const unsyncedTxs = await getUnsyncedTransactions();
-        currentStatus.pendingCount = unsyncedTxs.length;
-        notifyListeners();
-
-        for (const tx of unsyncedTxs) {
-            try {
-                // Comprobar si existe un registro coincidente en el servidor
-                const serverMatch = serverTxs.find((st: any) => 
-                    st.date === tx.date && 
-                    Math.abs(Number(st.amount)) === Math.abs(Number(tx.amount))
-                );
-
-                // Detección de Colisión (Merge Conflict)
-                if (serverMatch) {
-                    const descDiffer = (serverMatch.description || '').trim().toLowerCase() !== (tx.description || '').trim().toLowerCase();
-                    const catDiffer = serverMatch.category && tx.category_id && serverMatch.category !== tx.category_id;
-
-                    if (descDiffer || catDiffer) {
-                        // Conflicto real: datos discordantes en local y servidor
-                        const conflictItem: SyncConflictItem = {
-                            id: tx.id,
-                            local: {
-                                description: tx.description,
-                                amount: tx.amount,
-                                date: tx.date,
-                                category_id: tx.category_id,
-                                category_name: tx.category_name,
-                                type: tx.type,
-                            },
-                            server: {
-                                description: serverMatch.description,
-                                amount: serverMatch.amount,
-                                date: serverMatch.date,
-                                category_id: serverMatch.category,
-                                category_name: serverMatch.category_name,
-                                type: serverMatch.type,
-                            }
-                        };
-
-                        conflictsFound++;
-                        if (!activeConflict) {
-                            activeConflict = conflictItem;
-                            notifyConflictListeners();
-                        } else {
-                            pendingConflictQueue.push(conflictItem);
-                        }
-                        continue; // No sobrescribir, esperar resolución explícita del Merge Editor
-                    }
-                }
-
-                // Si no hay colisión, enviar al servidor
-                await createTransaction({
-                    description: tx.description,
-                    amount: tx.amount,
-                    category: tx.category_id,
-                    date: tx.date,
-                    type: tx.type,
-                    account: 1,
-                });
-
-                // Marcar como sincronizado localmente
-                await markTransactionSynced(tx.id);
-                success++;
-
-                currentStatus.pendingCount = Math.max(0, currentStatus.pendingCount - 1);
-                notifyListeners();
-            } catch (error) {
-                console.error('Fallo al sincronizar transacción:', tx.id, error);
-                failed++;
+        if (pending.length > 0) {
+            const result = await pushPending(pending);
+            for (const item of result.created) {
+                await removePending(item.local_id);
+                uploaded++;
             }
+            if (result.errors.length > 0) error = `${result.errors.length} movimientos no se han podido guardar.`;
         }
-
-        // 4. Limpiar cola de operaciones offline adicionales
-        const queue = await getSyncQueue();
-        for (const item of queue) {
-            try {
-                await removeSyncQueueItem(item.id);
-            } catch (error) {
-                console.error('Error al procesar cola de sincronización:', item.id, error);
-            }
-        }
-
-        currentStatus.lastSyncTime = new Date().toISOString();
-        currentStatus.error = null;
-    } catch (error) {
-        currentStatus.error = error instanceof Error ? error.message : 'Error en sincronización';
-        console.error('Sync error:', error);
-    } finally {
-        isSyncing = false;
-        currentStatus.isSyncing = false;
-        notifyListeners();
+    } catch {
+        error = 'No se han podido subir los movimientos pendientes.';
     }
-
-    return { success, failed, conflicts: conflictsFound };
+    const remaining = await getPending(userId);
+    update({
+        isSyncing: false,
+        pendingCount: remaining.length,
+        error,
+        lastSyncTime: error ? status.lastSyncTime : new Date().toISOString(),
+    });
+    if (uploaded > 0) window.dispatchEvent(new Event('transactionsChanged'));
+    return uploaded;
 }
 
-// Alias de retrocompatibilidad
-export const syncPendingTransactions = performFullBidirectionalSync;
+export async function saveOffline(tx: Omit<PendingTransaction, 'id' | 'created_at' | 'user_id'>): Promise<void> {
+    if (userId === null) throw new Error('Sin sesión');
+    await addPending({ ...tx, user_id: userId });
+    update({ pendingCount: (await getPending(userId)).length });
+}
 
-// Cachear categorías para uso offline
-export async function syncCategories(): Promise<void> {
-    if (!isOnline()) return;
-
+/** Categorías del servidor o, sin conexión, las últimas guardadas. */
+export async function loadCategories(): Promise<Category[]> {
     try {
         const categories = await getCategories();
-        await cacheCategories(categories.map(c => ({
-            id: c.id,
-            name: c.name,
-            color: c.color,
-            icon: c.icon,
-            parent: c.parent,
-            parent_name: c.parent_name,
-            is_income: c.is_income,
-        })));
+        await cacheCategories(categories);
+        return categories;
     } catch (error) {
-        console.error('Failed to cache categories:', error);
+        const cached = await getCachedCategories();
+        if (cached.length > 0) return cached;
+        throw error;
     }
 }
 
-// Obtener categorías (servidor o caché offline)
-export async function getOfflineCategories() {
-    if (isOnline()) {
-        try {
-            const categories = await getCategories();
-            await cacheCategories(categories.map(c => ({
-                id: c.id,
-                name: c.name,
-                color: c.color,
-                icon: c.icon,
-                parent: c.parent,
-                parent_name: c.parent_name,
-                is_income: c.is_income,
-            })));
-            return categories;
-        } catch {
-            return getCachedCategories();
-        }
-    }
-    return getCachedCategories();
-}
+const ONE_HOUR = 60 * 60 * 1000;
 
-// Auto-sync al volver online + Cron horario (cada 1 hora)
-let unsubscribeConnectivity: (() => void) | null = null;
-let hourlyCronInterval: ReturnType<typeof setInterval> | null = null;
-const ONE_HOUR_MS = 60 * 60 * 1000; // 1 hora
-
-export function startAutoSync(): void {
-    // Sincronización inicial si hay conexión
-    if (isOnline()) {
-        performFullBidirectionalSync();
-    }
-
-    // Programar Cron de sincronización horaria
-    if (!hourlyCronInterval) {
-        hourlyCronInterval = setInterval(() => {
-            console.log('⏰ [Cron 1h Web] Ejecutando sincronización horaria bidireccional...');
-            performFullBidirectionalSync();
-        }, ONE_HOUR_MS);
-    }
-
-    // Escucha de conectividad
-    if (!unsubscribeConnectivity) {
-        unsubscribeConnectivity = onConnectivityChange(async (online) => {
-            if (online) {
-                console.log('📶 Online - Ejecutando sincronización bidireccional...');
-                const result = await performFullBidirectionalSync();
-                if (result.success > 0) {
-                    console.log(`✅ Sincronizadas ${result.success} transacciones`);
-                }
-            } else {
-                console.log('📴 Modo Offline activado');
-            }
-        });
-    }
-}
-
-export function stopAutoSync(): void {
-    if (unsubscribeConnectivity) {
-        unsubscribeConnectivity();
-        unsubscribeConnectivity = null;
-    }
-    if (hourlyCronInterval) {
-        clearInterval(hourlyCronInterval);
-        hourlyCronInterval = null;
-    }
-}
-
-// Actualizar conteo de pendientes para estado visual
-export async function updatePendingCount(): Promise<void> {
-    const unsynced = await getUnsyncedTransactions();
-    currentStatus.pendingCount = unsynced.length;
-    notifyListeners();
+export function startAutoSync(currentUserId: number): () => void {
+    userId = currentUserId;
+    const run = () => { void syncPending(); };
+    run();
+    const timer = window.setInterval(run, ONE_HOUR);
+    window.addEventListener('online', run);
+    return () => {
+        window.clearInterval(timer);
+        window.removeEventListener('online', run);
+        userId = null;
+    };
 }

@@ -1,172 +1,63 @@
-import { openDB } from 'idb';
+import { deleteDB, openDB, type DBSchema } from 'idb';
+import type { Category } from './api';
 
-interface PendingTransaction {
+export interface PendingTransaction {
     id: string;
+    /** Dueño del movimiento: nunca se sube a la cuenta de otra persona que use el mismo navegador. */
+    user_id: number;
     description: string;
     amount: number;
     category_id: number | null;
-    category_name?: string;
     date: string;
     type: 'income' | 'expense';
     created_at: string;
-    synced: boolean;
 }
 
-export interface CachedCategory {
-    id: number;
-    name: string;
-    color: string;
-    icon?: string;
-    parent?: number | null;
-    parent_name?: string | null;
-    is_income: boolean;
+interface OfflineSchema extends DBSchema {
+    pending: { key: string; value: PendingTransaction };
+    categories: { key: number; value: Category };
 }
 
-interface SyncQueueItem {
-    id: string;
-    action: 'create' | 'update' | 'delete';
-    data: unknown;
-    timestamp: string;
+const DB_NAME = 'financias-offline';
+
+const getDB = () => openDB<OfflineSchema>(DB_NAME, 1, {
+    upgrade(db) {
+        db.createObjectStore('pending', { keyPath: 'id' });
+        db.createObjectStore('categories', { keyPath: 'id' });
+    },
+});
+
+export async function addPending(tx: Omit<PendingTransaction, 'id' | 'created_at'>): Promise<void> {
+    const id = `web_${crypto.randomUUID?.() ?? `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
+    await (await getDB()).put('pending', { ...tx, id, created_at: new Date().toISOString() });
 }
 
-const DB_NAME = 'finanzas-offline';
-const DB_VERSION = 1;
-
-function getDB() {
-    return openDB(DB_NAME, DB_VERSION, {
-        upgrade(db) {
-            // Pending transactions store
-            if (!db.objectStoreNames.contains('pendingTransactions')) {
-                const txStore = db.createObjectStore('pendingTransactions', { keyPath: 'id' });
-                txStore.createIndex('by-synced', 'synced');
-            }
-
-            // Cached categories store
-            if (!db.objectStoreNames.contains('cachedCategories')) {
-                db.createObjectStore('cachedCategories', { keyPath: 'id' });
-            }
-
-            // Sync queue store
-            if (!db.objectStoreNames.contains('syncQueue')) {
-                db.createObjectStore('syncQueue', { keyPath: 'id' });
-            }
-        },
-    });
+export async function getPending(userId: number): Promise<PendingTransaction[]> {
+    return (await (await getDB()).getAll('pending')).filter(tx => tx.user_id === userId);
 }
 
-// Generate unique ID for offline transactions
-function generateId(): string {
-    return `offline-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+export async function removePending(id: string): Promise<void> {
+    await (await getDB()).delete('pending', id);
 }
 
-// ======== TRANSACTIONS ========
-
-export async function addPendingTransaction(tx: Omit<PendingTransaction, 'id' | 'created_at' | 'synced'>): Promise<PendingTransaction> {
-    const db = await getDB();
-    const transaction: PendingTransaction = {
-        ...tx,
-        id: generateId(),
-        created_at: new Date().toISOString(),
-        synced: false,
-    };
-    await db.put('pendingTransactions', transaction);
-
-    // Also add to sync queue
-    await db.put('syncQueue', {
-        id: generateId(),
-        action: 'create',
-        data: transaction,
-        timestamp: new Date().toISOString(),
-    } as SyncQueueItem);
-
-    return transaction;
-}
-
-export async function getPendingTransactions(): Promise<PendingTransaction[]> {
-    const db = await getDB();
-    return db.getAll('pendingTransactions') as Promise<PendingTransaction[]>;
-}
-
-export async function getUnsyncedTransactions(): Promise<PendingTransaction[]> {
-    const db = await getDB();
-    const all = await db.getAll('pendingTransactions') as PendingTransaction[];
-    return all.filter(tx => !tx.synced);
-}
-
-export async function markTransactionSynced(id: string): Promise<void> {
-    const db = await getDB();
-    const tx = await db.get('pendingTransactions', id) as PendingTransaction | undefined;
-    if (tx) {
-        tx.synced = true;
-        await db.put('pendingTransactions', tx);
-    }
-}
-
-export async function deletePendingTransaction(id: string): Promise<void> {
-    const db = await getDB();
-    await db.delete('pendingTransactions', id);
-}
-
-export async function clearSyncedTransactions(): Promise<void> {
-    const db = await getDB();
-    const all = await db.getAll('pendingTransactions') as PendingTransaction[];
-    const synced = all.filter(item => item.synced);
-    const tx = db.transaction('pendingTransactions', 'readwrite');
-    for (const item of synced) {
-        await tx.store.delete(item.id);
-    }
-    await tx.done;
-}
-
-// ======== CATEGORIES ========
-
-export async function cacheCategories(categories: CachedCategory[]): Promise<void> {
-    const db = await getDB();
-    const tx = db.transaction('cachedCategories', 'readwrite');
+export async function cacheCategories(categories: Category[]): Promise<void> {
+    const tx = (await getDB()).transaction('categories', 'readwrite');
     await tx.store.clear();
-    for (const cat of categories) {
-        await tx.store.put(cat);
-    }
+    for (const category of categories) await tx.store.put(category);
     await tx.done;
 }
 
-export async function getCachedCategories(): Promise<CachedCategory[]> {
-    const db = await getDB();
-    return db.getAll('cachedCategories') as Promise<CachedCategory[]>;
+export async function getCachedCategories(): Promise<Category[]> {
+    return (await getDB()).getAll('categories');
 }
 
-// ======== SYNC QUEUE ========
-
-export async function getSyncQueue(): Promise<SyncQueueItem[]> {
-    const db = await getDB();
-    return db.getAll('syncQueue') as Promise<SyncQueueItem[]>;
-}
-
-export async function clearSyncQueue(): Promise<void> {
-    const db = await getDB();
-    await db.clear('syncQueue');
-}
-
-export async function removeSyncQueueItem(id: string): Promise<void> {
-    const db = await getDB();
-    await db.delete('syncQueue', id);
-}
-
-// ======== CONNECTIVITY ========
-
-export function isOnline(): boolean {
-    return navigator.onLine;
-}
-
-export function onConnectivityChange(callback: (online: boolean) => void): () => void {
-    const handleOnline = () => callback(true);
-    const handleOffline = () => callback(false);
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
-    return () => {
-        window.removeEventListener('online', handleOnline);
-        window.removeEventListener('offline', handleOffline);
-    };
+/** Al cerrar sesión no deben quedar datos financieros en el navegador. */
+export async function clearPrivateCaches(): Promise<void> {
+    try {
+        await (await getDB()).clear('categories');
+        await deleteDB('finanzas-offline'); // Base de datos de versiones anteriores.
+        if ('caches' in window) await caches.delete('api-cache');
+    } catch (error) {
+        console.error('No se han podido borrar los datos locales', error);
+    }
 }

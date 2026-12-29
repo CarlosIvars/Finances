@@ -1,19 +1,28 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Card } from '../components/ui/Card';
 import {
     getDocuments, confirmDocumentMatch, rejectDocumentSuggestion,
     linkDocument, unlinkDocument, uploadDocument, deleteDocument,
-    getGmailAuthUrl, getGmailStatus, syncGmail, disconnectGmail,
-    getTransactions
+    getGmailAuthUrl, getGmailStatus, syncGmail, disconnectGmail
 } from '../services/api';
-import type { DocumentItem, GmailStatusResponse } from '../services/api';
+import { formatDay, formatMoney, formatSigned } from '../lib/format';
+import { notify, notifyError } from '../lib/notify';
+import { DocumentPreview } from '../components/DocumentPreview';
+import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
+import type { DocumentItem, GmailStatusResponse, Transaction } from '../services/api';
 import {
     FileText, Mail, RefreshCw, Check, X, Link, Unlink, Trash2,
-    Upload, Search, ExternalLink, Eye, AlertTriangle, ShieldCheck,
-    Loader2, CheckCircle2, ArrowRight, Sparkles, FileCheck, Layers
+    Upload, Search, ExternalLink, Eye,
+    Loader2, CheckCircle2, ArrowRight, Sparkles, Layers
 } from 'lucide-react';
 
-export const DocumentsPage: React.FC = () => {
+interface DocumentsPageProps {
+    transactions: Transaction[];
+    onChanged: () => void;
+}
+
+export function DocumentsPage({ transactions, onChanged }: DocumentsPageProps) {
     const [documents, setDocuments] = useState<DocumentItem[]>([]);
     const [gmailStatus, setGmailStatus] = useState<GmailStatusResponse | null>(null);
     const [loading, setLoading] = useState(true);
@@ -29,48 +38,49 @@ export const DocumentsPage: React.FC = () => {
 
     // Modal vinculación manual
     const [linkingDoc, setLinkingDoc] = useState<DocumentItem | null>(null);
-    const [availableTransactions, setAvailableTransactions] = useState<any[]>([]);
     const [txSearchTerm, setTxSearchTerm] = useState('');
-    const [linkingLoading, setLinkingLoading] = useState(false);
 
     // Subida manual
     const [uploading, setUploading] = useState(false);
-    const [uploadSuccess, setUploadSuccess] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
-    const loadData = async () => {
-        setLoading(true);
+    const loadData = useCallback(async () => {
         try {
-            const [docsData, statusData] = await Promise.all([
-                getDocuments(),
-                getGmailStatus()
-            ]);
+            const [docsData, statusData] = await Promise.all([getDocuments(), getGmailStatus()]);
             setDocuments(docsData);
             setGmailStatus(statusData);
-
-            // Si hay sugerencias pendientes, predeterminar esa pestaña
-            const suggestionsCount = docsData.filter(d => d.status === 'suggested').length;
-            if (suggestionsCount > 0 && activeTab === 'all') {
-                setActiveTab('suggestions');
-            }
         } catch (err) {
-            console.error('Error cargando documentos:', err);
+            notifyError(err, 'No se han podido cargar las facturas.');
         } finally {
             setLoading(false);
         }
-    };
+    }, []);
 
     useEffect(() => {
-        loadData();
-    }, []);
+        const params = new URLSearchParams(window.location.search);
+        if (params.has('gmail_connected')) notify('success', 'Gmail conectado. Ya puedes buscar facturas.');
+        if (params.has('gmail_error')) notify('error', 'No se ha conectado Gmail.');
+        if (params.size > 0) window.history.replaceState({}, '', '/facturas');
+        void loadData();
+    }, [loadData]);
+
+    /** Ejecuta una acción sobre facturas y refresca facturas y movimientos. */
+    const act = async (action: () => Promise<unknown>, done: string, failed: string) => {
+        try {
+            await action();
+            notify('success', done);
+            await loadData();
+            onChanged();
+        } catch (err) {
+            notifyError(err, failed);
+        }
+    };
 
     const handleConnectGmail = async () => {
         try {
-            const authUrl = await getGmailAuthUrl();
-            window.location.href = authUrl;
+            window.location.href = await getGmailAuthUrl();
         } catch (err) {
-            console.error('Error obteniendo URL de Gmail:', err);
-            alert('Error al iniciar conexión con Gmail. Verifica las credenciales en el backend.');
+            notifyError(err, 'La conexión con Gmail no está disponible.');
         }
     };
 
@@ -78,109 +88,41 @@ export const DocumentsPage: React.FC = () => {
         setSyncingGmail(true);
         try {
             const res = await syncGmail();
-            alert(`Sincronización completada. Se han procesado ${res.synced_count} facturas/adjuntos.`);
+            notify('success', res.synced_count === 0 ? 'No hay facturas nuevas en Gmail.' : `Facturas nuevas: ${res.synced_count}.`);
             await loadData();
+            onChanged();
         } catch (err) {
-            console.error('Error sincronizando Gmail:', err);
-            alert('Error al sincronizar con Gmail');
+            notifyError(err, 'No se han podido buscar facturas en Gmail.');
         } finally {
             setSyncingGmail(false);
         }
     };
 
-    const handleDisconnectGmail = async () => {
-        if (!confirm('¿Deseas desconectar tu cuenta de Gmail?')) return;
-        try {
-            await disconnectGmail();
-            await loadData();
-        } catch (err) {
-            console.error('Error desconectando Gmail:', err);
-        }
+    const handleDisconnectGmail = () => {
+        if (!window.confirm('¿Desconectar Gmail? Las facturas ya guardadas se conservan.')) return;
+        void act(disconnectGmail, 'Gmail desconectado.', 'No se ha podido desconectar Gmail.');
     };
-
-    const handleConfirmMatch = async (docId: number) => {
-        try {
-            await confirmDocumentMatch(docId);
-            setDocuments(documents.map(d => d.id === docId ? { ...d, status: 'confirmed' } : d));
-            await loadData();
-        } catch (err) {
-            console.error('Error confirmando sugerencia:', err);
-        }
+    const handleConfirmMatch = (id: number) => void act(() => confirmDocumentMatch(id), 'Factura vinculada.', 'No se ha podido vincular la factura.');
+    const handleRejectSuggestion = (id: number) => void act(() => rejectDocumentSuggestion(id), 'Sugerencia descartada.', 'No se ha podido descartar.');
+    const handleUnlink = (id: number) => void act(() => unlinkDocument(id), 'Factura desvinculada.', 'No se ha podido desvincular la factura.');
+    const handleDeleteDoc = (id: number) => {
+        if (!window.confirm('¿Eliminar este documento para siempre?')) return;
+        void act(() => deleteDocument(id), 'Documento eliminado.', 'No se ha podido eliminar el documento.');
     };
-
-    const handleRejectSuggestion = async (docId: number) => {
-        try {
-            await rejectDocumentSuggestion(docId);
-            setDocuments(documents.map(d => d.id === docId ? { ...d, status: 'unmatched', suggested_transaction: null } : d));
-            await loadData();
-        } catch (err) {
-            console.error('Error rechazando sugerencia:', err);
-        }
-    };
-
-    const handleUnlink = async (docId: number) => {
-        if (!confirm('¿Deseas desvincular esta factura de la transacción?')) return;
-        try {
-            await unlinkDocument(docId);
-            await loadData();
-        } catch (err) {
-            console.error('Error desvinculando documento:', err);
-        }
-    };
-
-    const handleDeleteDoc = async (docId: number) => {
-        if (!confirm('¿Deseas eliminar permanentemente este documento?')) return;
-        try {
-            await deleteDocument(docId);
-            setDocuments(documents.filter(d => d.id !== docId));
-        } catch (err) {
-            console.error('Error eliminando documento:', err);
-        }
-    };
-
-    const openLinkModal = async (doc: DocumentItem) => {
-        setLinkingDoc(doc);
-        setLinkingLoading(true);
-        try {
-            const txs = await getTransactions();
-            setAvailableTransactions(txs);
-        } catch (err) {
-            console.error('Error cargando transacciones:', err);
-        } finally {
-            setLinkingLoading(false);
-        }
-    };
-
     const handleLinkTransaction = async (txId: number) => {
         if (!linkingDoc) return;
-        try {
-            await linkDocument(linkingDoc.id, txId);
-            setLinkingDoc(null);
-            await loadData();
-        } catch (err) {
-            console.error('Error vinculando documento a transacción:', err);
-            alert('Error al vincular el documento');
-        }
+        await act(() => linkDocument(linkingDoc.id, txId), 'Factura vinculada.', 'No se ha podido vincular la factura.');
+        setLinkingDoc(null);
+        setTxSearchTerm('');
     };
 
     const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
-
         setUploading(true);
-        setUploadSuccess(false);
-        try {
-            await uploadDocument(file);
-            setUploadSuccess(true);
-            await loadData();
-            setTimeout(() => setUploadSuccess(false), 4000);
-        } catch (err) {
-            console.error('Error subiendo archivo:', err);
-            alert('Error al subir el archivo');
-        } finally {
-            setUploading(false);
-            if (fileInputRef.current) fileInputRef.current.value = '';
-        }
+        await act(() => uploadDocument(file), 'Factura subida.', 'No se ha podido subir el archivo.');
+        setUploading(false);
+        if (fileInputRef.current) fileInputRef.current.value = '';
     };
 
     const pendingSuggestions = documents.filter(d => d.status === 'suggested');
@@ -213,20 +155,7 @@ export const DocumentsPage: React.FC = () => {
 
     return (
         <div className="space-y-8 animate-in fade-in duration-300">
-            {/* Header */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-2 border-b border-border/60">
-                <div>
-                    <h1 className="text-3xl font-sans font-bold text-foreground tracking-tight flex items-center gap-3">
-                        <div className="p-2 bg-primary/10 rounded-xl text-primary border border-primary/20">
-                            <FileText size={26} />
-                        </div>
-                        Facturas y Gestor Documental
-                    </h1>
-                    <p className="text-muted-foreground mt-1 text-sm">
-                        Integración con Gmail, almacenamiento seguro de facturas y vinculación automática con movimientos bancarios.
-                    </p>
-                </div>
-            </div>
+            <PageHeader title="Facturas" description="Guarda tus facturas y vincúlalas a sus movimientos" />
 
             {/* Banner de Conexión con Gmail */}
             <div className="glass-card border border-border/80 rounded-2xl p-6 shadow-sm relative overflow-hidden">
@@ -242,7 +171,7 @@ export const DocumentsPage: React.FC = () => {
                         <div>
                             <div className="flex items-center gap-2">
                                 <h2 className="text-lg font-bold text-foreground">
-                                    {gmailStatus?.is_connected ? 'Gmail Conectado' : 'Conectar Cuenta de Gmail'}
+                                    {gmailStatus?.is_connected ? 'Gmail conectado' : 'Conecta tu Gmail'}
                                 </h2>
                                 <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                                     gmailStatus?.is_connected
@@ -255,7 +184,7 @@ export const DocumentsPage: React.FC = () => {
                             <p className="text-xs text-muted-foreground mt-0.5">
                                 {gmailStatus?.is_connected
                                     ? `Cuenta: ${gmailStatus.email} • Último escaneo: ${gmailStatus.last_sync_at ? new Date(gmailStatus.last_sync_at).toLocaleString('es-ES') : 'Nunca'}`
-                                    : 'Permite a FinancIAs escanear tus correos para descargar adjuntos PDF/imágenes y vincular facturas automáticamente.'}
+                                    : 'Busca facturas en los adjuntos de tu correo y las vincula a tus movimientos. Solo lectura.'}
                             </p>
                         </div>
                     </div>
@@ -269,7 +198,7 @@ export const DocumentsPage: React.FC = () => {
                                     className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground text-sm font-medium rounded-xl hover:bg-primary/90 transition-all shadow-sm disabled:opacity-50"
                                 >
                                     <RefreshCw size={15} className={syncingGmail ? 'animate-spin' : ''} />
-                                    <span>{syncingGmail ? 'Escaneando Gmail...' : 'Buscar Facturas en Gmail'}</span>
+                                    <span>{syncingGmail ? 'Buscando…' : 'Buscar facturas'}</span>
                                 </button>
                                 <button
                                     onClick={handleDisconnectGmail}
@@ -284,7 +213,7 @@ export const DocumentsPage: React.FC = () => {
                                 className="flex items-center gap-2 px-5 py-2.5 bg-primary text-primary-foreground font-semibold text-sm rounded-xl hover:bg-primary/90 transition-all shadow-md"
                             >
                                 <Mail size={16} />
-                                <span>Conectar con Google Gmail</span>
+                                <span>Conectar Gmail</span>
                             </button>
                         )}
                     </div>
@@ -292,7 +221,7 @@ export const DocumentsPage: React.FC = () => {
             </div>
 
             {/* Pestañas de Navegación */}
-            <div className="flex border-b border-border/80 gap-2">
+            <div className="flex border-b border-border/80 gap-2 overflow-x-auto [&>button]:whitespace-nowrap">
                 <button
                     onClick={() => setActiveTab('suggestions')}
                     className={`flex items-center gap-2 px-4 py-3 font-semibold text-sm border-b-2 transition-all ${
@@ -302,7 +231,7 @@ export const DocumentsPage: React.FC = () => {
                     }`}
                 >
                     <Sparkles size={16} />
-                    <span>Sugerencias Pendientes</span>
+                    <span>Por revisar</span>
                     {pendingSuggestions.length > 0 && (
                         <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-primary text-primary-foreground">
                             {pendingSuggestions.length}
@@ -319,7 +248,7 @@ export const DocumentsPage: React.FC = () => {
                     }`}
                 >
                     <Layers size={16} />
-                    <span>Todas las Facturas ({documents.length})</span>
+                    <span>Todas ({documents.length})</span>
                 </button>
 
                 <button
@@ -331,7 +260,7 @@ export const DocumentsPage: React.FC = () => {
                     }`}
                 >
                     <Upload size={16} />
-                    <span>Subir Manualmente</span>
+                    <span>Subir</span>
                 </button>
             </div>
 
@@ -342,7 +271,7 @@ export const DocumentsPage: React.FC = () => {
                 </div>
             ) : (
                 <>
-                    {/* PESTAÑA 1: Sugerencias Pendientes */}
+                    {/* PESTAÑA 1: Por revisar */}
                     {activeTab === 'suggestions' && (
                         <div className="space-y-4">
                             {pendingSuggestions.length === 0 ? (
@@ -373,7 +302,7 @@ export const DocumentsPage: React.FC = () => {
                                                         </p>
                                                         {doc.amount_hint && (
                                                             <span className="inline-block mt-1 text-xs font-semibold text-primary bg-primary/10 px-2 py-0.5 rounded-md">
-                                                                Importe detectado: {doc.amount_hint} €
+                                                                Importe detectado: {formatMoney(doc.amount_hint)}
                                                             </span>
                                                         )}
                                                     </div>
@@ -390,9 +319,9 @@ export const DocumentsPage: React.FC = () => {
                                                         {doc.suggested_transaction_description || 'Movimiento bancario'}
                                                     </span>
                                                     <div className="flex items-center justify-between text-xs text-muted-foreground mt-1">
-                                                        <span>{doc.suggested_transaction_date}</span>
+                                                        <span>{doc.suggested_transaction_date && formatDay(doc.suggested_transaction_date)}</span>
                                                         <span className="font-bold text-foreground">
-                                                            {doc.suggested_transaction_amount} €
+                                                            {formatMoney(doc.suggested_transaction_amount ?? 0)}
                                                         </span>
                                                     </div>
                                                 </div>
@@ -402,7 +331,7 @@ export const DocumentsPage: React.FC = () => {
                                                     <button
                                                         onClick={() => setPreviewDoc(doc)}
                                                         className="p-2.5 bg-secondary text-foreground hover:bg-secondary/80 rounded-xl transition-all"
-                                                        title="Ver documento"
+                                                        title="Ver documento" aria-label="Ver documento"
                                                     >
                                                         <Eye size={16} />
                                                     </button>
@@ -416,7 +345,7 @@ export const DocumentsPage: React.FC = () => {
                                                     <button
                                                         onClick={() => handleRejectSuggestion(doc.id)}
                                                         className="p-2 bg-destructive/10 hover:bg-destructive/20 text-destructive rounded-xl transition-all"
-                                                        title="Descartar sugerencia"
+                                                        title="Descartar sugerencia" aria-label="Descartar sugerencia"
                                                     >
                                                         <X size={16} />
                                                     </button>
@@ -515,7 +444,7 @@ export const DocumentsPage: React.FC = () => {
                                                                 {doc.transaction_description}
                                                             </span>
                                                             <span className="text-muted-foreground block text-[11px]">
-                                                                {doc.transaction_date} • {doc.transaction_amount} €
+                                                                {doc.transaction_date && formatDay(doc.transaction_date)} · {formatMoney(doc.transaction_amount ?? 0)}
                                                             </span>
                                                         </div>
                                                     ) : doc.suggested_transaction ? (
@@ -536,7 +465,7 @@ export const DocumentsPage: React.FC = () => {
                                                         <button
                                                             onClick={() => setPreviewDoc(doc)}
                                                             className="p-1.5 bg-secondary text-foreground hover:bg-secondary/80 rounded-lg text-xs font-medium flex items-center gap-1"
-                                                            title="Ver documento"
+                                                            title="Ver documento" aria-label="Ver documento"
                                                         >
                                                             <Eye size={14} />
                                                             <span>Ver</span>
@@ -561,15 +490,15 @@ export const DocumentsPage: React.FC = () => {
                                                             <button
                                                                 onClick={() => handleUnlink(doc.id)}
                                                                 className="p-1.5 hover:bg-amber-500/15 text-amber-600 dark:text-amber-400 rounded-lg transition-all"
-                                                                title="Desvincular factura"
+                                                                title="Desvincular factura" aria-label="Desvincular factura"
                                                             >
                                                                 <Unlink size={14} />
                                                             </button>
                                                         ) : (
                                                             <button
-                                                                onClick={() => openLinkModal(doc)}
+                                                                onClick={() => setLinkingDoc(doc)}
                                                                 className="p-1.5 bg-primary/10 hover:bg-primary/20 text-primary rounded-lg text-xs font-medium flex items-center gap-1"
-                                                                title="Vincular a movimiento"
+                                                                title="Vincular a movimiento" aria-label="Vincular a movimiento"
                                                             >
                                                                 <Link size={14} />
                                                                 <span>Vincular</span>
@@ -579,7 +508,7 @@ export const DocumentsPage: React.FC = () => {
                                                         <button
                                                             onClick={() => handleDeleteDoc(doc.id)}
                                                             className="p-1.5 hover:bg-destructive/15 text-destructive rounded-lg transition-all"
-                                                            title="Eliminar archivo"
+                                                            title="Eliminar archivo" aria-label="Eliminar archivo"
                                                         >
                                                             <Trash2 size={14} />
                                                         </button>
@@ -595,148 +524,51 @@ export const DocumentsPage: React.FC = () => {
 
                     {/* PESTAÑA 3: Subida manual */}
                     {activeTab === 'upload' && (
-                        <Card title="Subida Manual de Facturas y Recibos">
-                            <div className="max-w-xl mx-auto space-y-6 text-center py-8">
-                                <div
-                                    onClick={() => fileInputRef.current?.click()}
-                                    className="border-2 border-dashed border-border hover:border-primary rounded-2xl p-10 cursor-pointer transition-all bg-card hover:bg-muted/20 space-y-3"
-                                >
-                                    <input
-                                        type="file"
-                                        ref={fileInputRef}
-                                        onChange={handleFileUpload}
-                                        accept=".pdf,.png,.jpg,.jpeg"
-                                        className="hidden"
-                                    />
-                                    <div className="w-16 h-16 rounded-full bg-primary/10 text-primary mx-auto flex items-center justify-center">
-                                        {uploading ? <Loader2 size={30} className="animate-spin" /> : <Upload size={30} />}
-                                    </div>
-                                    <div>
-                                        <h3 className="font-bold text-foreground text-base">
-                                            {uploading ? 'Subiendo archivo...' : 'Haz clic para seleccionar o arrastra una factura'}
-                                        </h3>
-                                        <p className="text-xs text-muted-foreground mt-1">
-                                            Formatos admitidos: PDF, PNG, JPG, JPEG (Máx 25 MB)
-                                        </p>
-                                    </div>
-                                </div>
-
-                                {uploadSuccess && (
-                                    <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-600 dark:text-emerald-400 text-sm font-medium flex items-center justify-center gap-2">
-                                        <CheckCircle2 size={18} />
-                                        <span>Factura subida y procesada correctamente.</span>
-                                    </div>
-                                )}
-                            </div>
+                        <Card>
+                            <input type="file" ref={fileInputRef} onChange={e => void handleFileUpload(e)} accept=".pdf,.png,.jpg,.jpeg" className="sr-only" tabIndex={-1} aria-label="Archivo de la factura" />
+                            <button
+                                type="button"
+                                disabled={uploading}
+                                onClick={() => fileInputRef.current?.click()}
+                                className="w-full py-14 px-6 rounded-2xl border-2 border-dashed border-border hover:border-primary/50 text-center"
+                            >
+                                {uploading ? <Loader2 size={32} className="mx-auto mb-3 text-primary animate-spin" /> : <Upload size={32} className="mx-auto mb-3 text-primary" />}
+                                <span className="block font-semibold">{uploading ? 'Subiendo…' : 'Elige una factura'}</span>
+                                <span className="block text-sm text-muted-foreground mt-1">PDF, JPG o PNG, hasta 10 MB</span>
+                            </button>
                         </Card>
                     )}
                 </>
             )}
 
-            {/* Modal Visor de Documento */}
-            {previewDoc && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-                    <div className="glass-card border border-border/80 w-full max-w-4xl h-[85vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-                        <div className="p-4 border-b border-border/60 flex items-center justify-between bg-muted/20">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                                <FileText size={20} className="text-primary flex-shrink-0" />
-                                <h3 className="font-bold text-foreground text-sm line-clamp-1">
-                                    {previewDoc.file_name}
-                                </h3>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <a
-                                    href={previewDoc.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="p-2 text-muted-foreground hover:text-foreground rounded-lg hover:bg-secondary"
-                                    title="Abrir en pestaña nueva"
-                                >
-                                    <ExternalLink size={18} />
-                                </a>
-                                <button
-                                    onClick={() => setPreviewDoc(null)}
-                                    className="p-2 text-muted-foreground hover:text-foreground rounded-lg hover:bg-secondary"
-                                >
-                                    <X size={18} />
-                                </button>
-                            </div>
-                        </div>
+            {previewDoc && <DocumentPreview document={previewDoc} onClose={() => setPreviewDoc(null)} />}
 
-                        <div className="flex-1 p-2 bg-muted/10 overflow-hidden flex items-center justify-center">
-                            {previewDoc.mime_type.includes('image') ? (
-                                <img
-                                    src={previewDoc.url}
-                                    alt={previewDoc.file_name}
-                                    className="max-h-full max-w-full object-contain rounded-lg shadow-sm"
-                                />
-                            ) : (
-                                <iframe
-                                    src={previewDoc.url}
-                                    title={previewDoc.file_name}
-                                    className="w-full h-full rounded-lg border border-border bg-white"
-                                />
-                            )}
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* Modal Vincular a Transacción */}
             {linkingDoc && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-                    <div className="glass-card border border-border/80 w-full max-w-lg rounded-2xl p-6 shadow-2xl space-y-4 max-h-[85vh] flex flex-col">
-                        <div className="flex items-center justify-between pb-3 border-b border-border/60">
-                            <div>
-                                <h3 className="text-base font-bold text-foreground">Vincular Factura a Movimiento</h3>
-                                <p className="text-xs text-muted-foreground line-clamp-1">{linkingDoc.file_name}</p>
-                            </div>
-                            <button onClick={() => setLinkingDoc(null)} className="text-muted-foreground hover:text-foreground">
-                                <X size={18} />
-                            </button>
-                        </div>
-
-                        <div className="relative">
-                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={15} />
-                            <input
-                                type="text"
-                                placeholder="Filtrar movimientos..."
-                                value={txSearchTerm}
-                                onChange={(e) => setTxSearchTerm(e.target.value)}
-                                className="w-full pl-9 pr-3 py-2 bg-background border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                            />
-                        </div>
-
-                        <div className="flex-1 overflow-y-auto space-y-2 pr-1 divide-y divide-border/40">
-                            {linkingLoading ? (
-                                <div className="py-8 text-center text-primary">
-                                    <Loader2 className="animate-spin w-8 h-8 mx-auto" />
-                                </div>
-                            ) : (
-                                availableTransactions
-                                    .filter(t => t.description.toLowerCase().includes(txSearchTerm.toLowerCase()))
-                                    .slice(0, 50)
-                                    .map((tx) => (
-                                        <div
-                                            key={tx.id}
-                                            onClick={() => handleLinkTransaction(tx.id)}
-                                            className="p-3 hover:bg-secondary/60 rounded-xl cursor-pointer transition-all flex items-center justify-between gap-3"
-                                        >
-                                            <div>
-                                                <span className="font-bold text-sm text-foreground block">{tx.description}</span>
-                                                <span className="text-xs text-muted-foreground">{tx.date} • {tx.category_name || 'Sin categoría'}</span>
-                                            </div>
-                                            <span className="font-sans font-bold text-sm tabular-nums text-foreground">
-                                                {tx.amount} €
-                                            </span>
-                                        </div>
-                                    ))
-                            )}
-                        </div>
-                    </div>
-                </div>
+                <Modal title="Vincular a un movimiento" size="lg" onClose={() => setLinkingDoc(null)}>
+                    <p className="text-sm text-muted-foreground mb-3 truncate">{linkingDoc.file_name}</p>
+                    <input
+                        type="search" data-autofocus aria-label="Buscar movimiento" placeholder="Buscar movimiento"
+                        value={txSearchTerm} onChange={e => setTxSearchTerm(e.target.value)}
+                        className="w-full mb-3 px-3.5 py-2.5 bg-background border border-border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    />
+                    <ul className="divide-y divide-border/60">
+                        {transactions
+                            .filter(t => t.description.toLowerCase().includes(txSearchTerm.toLowerCase()))
+                            .slice(0, 50)
+                            .map(tx => (
+                                <li key={tx.id}>
+                                    <button onClick={() => void handleLinkTransaction(tx.id)} className="w-full flex items-center justify-between gap-3 px-2 py-3 text-left rounded-lg hover:bg-secondary">
+                                        <span className="min-w-0">
+                                            <span className="block text-sm font-semibold truncate">{tx.description}</span>
+                                            <span className="block text-xs text-muted-foreground">{formatDay(tx.date)} · {tx.category_name || 'Sin categoría'}</span>
+                                        </span>
+                                        <span className="text-sm font-semibold tabular-nums whitespace-nowrap">{formatSigned(tx)}</span>
+                                    </button>
+                                </li>
+                            ))}
+                    </ul>
+                </Modal>
             )}
         </div>
     );
-};
-
+}

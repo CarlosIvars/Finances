@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { Bell, X, Check, CheckCheck } from 'lucide-react';
-import { getAlerts, getUnreadAlertCount, markAlertRead, markAllAlertsRead, dismissAlert } from '../services/api';
+import { notifyError } from '../lib/notify';
+import { RichText } from './RichText';
+import { getAlerts, markAlertRead, markAllAlertsRead, dismissAlert } from '../services/api';
 import type { Alert } from '../services/api';
 
 export function AlertBell() {
@@ -9,32 +11,32 @@ export function AlertBell() {
     const [isOpen, setIsOpen] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
 
-    // Fetch alerts
     const fetchAlerts = async () => {
+        // En segundo plano no se consulta: ahorra batería y peticiones.
+        if (document.hidden || !navigator.onLine) return;
         try {
-            const [alertsData, count] = await Promise.all([
-                getAlerts(),
-                getUnreadAlertCount()
-            ]);
-            setAlerts(alertsData);
-            setUnreadCount(count);
+            const data = await getAlerts();
+            setAlerts(data);
+            setUnreadCount(data.filter(a => !a.is_read).length);
         } catch (error) {
-            console.error('Error fetching alerts:', error);
+            console.error('No se han podido cargar los avisos', error);
         }
     };
 
     useEffect(() => {
-        fetchAlerts();
-        // Refresh every 30 seconds (shorter interval)
-        const interval = setInterval(fetchAlerts, 30 * 1000);
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- carga inicial: el estado cambia al llegar la respuesta
+        void fetchAlerts();
+        const interval = setInterval(fetchAlerts, 60 * 1000);
 
         // Listen for custom event from Dashboard when insights are generated
         const handleRefresh = () => fetchAlerts();
         window.addEventListener('alertsUpdated', handleRefresh);
+        document.addEventListener('visibilitychange', handleRefresh);
 
         return () => {
             clearInterval(interval);
             window.removeEventListener('alertsUpdated', handleRefresh);
+            document.removeEventListener('visibilitychange', handleRefresh);
         };
     }, []);
 
@@ -45,25 +47,32 @@ export function AlertBell() {
                 setIsOpen(false);
             }
         };
+        const handleEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setIsOpen(false); };
         document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
+        document.addEventListener('keydown', handleEscape);
+        return () => {
+            document.removeEventListener('mousedown', handleClickOutside);
+            document.removeEventListener('keydown', handleEscape);
+        };
     }, []);
 
     const handleMarkRead = async (id: number) => {
-        await markAlertRead(id);
+        try { await markAlertRead(id); } catch (e) { return notifyError(e, 'No se ha podido marcar como leído.'); }
         setAlerts(prev => prev.map(a => a.id === id ? { ...a, is_read: true } : a));
         setUnreadCount(prev => Math.max(0, prev - 1));
     };
 
     const handleMarkAllRead = async () => {
-        await markAllAlertsRead();
+        try { await markAllAlertsRead(); } catch (e) { return notifyError(e, 'No se han podido marcar como leídos.'); }
         setAlerts(prev => prev.map(a => ({ ...a, is_read: true })));
         setUnreadCount(0);
     };
 
     const handleDismiss = async (id: number) => {
-        await dismissAlert(id);
-        setAlerts(prev => prev.filter(a => a.id !== id));
+        try { await dismissAlert(id); } catch (e) { return notifyError(e, 'No se ha podido descartar.'); }
+        const next = alerts.filter(a => a.id !== id);
+        setAlerts(next);
+        setUnreadCount(next.filter(a => !a.is_read).length);
     };
 
 
@@ -86,7 +95,8 @@ export function AlertBell() {
             <button
                 onClick={() => setIsOpen(!isOpen)}
                 className="relative p-2 rounded-xl bg-background/80 hover:bg-secondary transition-all border border-border/70 shadow-sm"
-                aria-label="Notificaciones"
+                aria-label={unreadCount > 0 ? `Notificaciones: ${unreadCount} sin leer` : 'Notificaciones'}
+                aria-expanded={isOpen}
             >
                 <Bell className="w-5 h-5 text-muted-foreground" />
                 {unreadCount > 0 && (
@@ -98,7 +108,7 @@ export function AlertBell() {
 
             {/* Dropdown */}
             {isOpen && (
-                <div className="absolute right-0 top-12 w-96 glass-card border border-border/80 rounded-2xl shadow-xl overflow-hidden z-50">
+                <div className="fixed inset-x-4 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-12 sm:w-96 bg-card border border-border/80 rounded-2xl shadow-xl overflow-hidden z-50">
                     {/* Header */}
                     <div className="flex justify-between items-center p-4 border-b border-border/60">
                         <h3 className="font-sans font-semibold text-foreground tracking-tight">Notificaciones</h3>
@@ -119,7 +129,7 @@ export function AlertBell() {
                             <div className="p-8 text-center text-muted-foreground">
                                 <Bell className="w-10 h-10 mx-auto mb-2 opacity-50" />
                                 <p className="font-medium">No hay notificaciones</p>
-                                <p className="mt-2 text-xs">Pulsa "Análisis IA" en el Dashboard</p>
+                                <p className="mt-2 text-xs">Aquí verás facturas vinculadas, gastos inusuales y análisis</p>
                             </div>
                         ) : (
                             alerts.map(alert => (
@@ -140,7 +150,7 @@ export function AlertBell() {
                                                         <button
                                                             onClick={() => handleMarkRead(alert.id)}
                                                             className="p-1 hover:bg-accent rounded text-muted-foreground hover:text-foreground transition-colors"
-                                                            title="Marcar como leída"
+                                                            title="Marcar como leída" aria-label="Marcar como leída"
                                                         >
                                                             <Check className="w-4 h-4" />
                                                         </button>
@@ -148,14 +158,14 @@ export function AlertBell() {
                                                     <button
                                                         onClick={() => handleDismiss(alert.id)}
                                                         className="p-1 hover:bg-accent rounded text-muted-foreground hover:text-destructive transition-colors"
-                                                        title="Descartar"
+                                                        title="Descartar" aria-label="Descartar"
                                                     >
                                                         <X className="w-4 h-4" />
                                                     </button>
                                                 </div>
                                             </div>
                                             <p className="text-sm text-muted-foreground mt-1 line-clamp-3 whitespace-pre-wrap">
-                                                {alert.message}
+                                                <RichText text={alert.message} />
                                             </p>
                                             <span className="text-xs font-medium text-muted-foreground mt-2 block">
                                                 {formatDate(alert.created_at)}

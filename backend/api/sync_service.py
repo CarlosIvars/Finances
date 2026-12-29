@@ -127,9 +127,18 @@ def _soft_delete(user, ids, client_ids) -> None:
     textual = [str(i) for i in [*ids, *client_ids] if i and not str(i).isdigit()]
     textual += [str(i) for i in client_ids if i and str(i).isdigit()]
     now = timezone.now()
-    Transaction.objects.filter(user=user, is_deleted=False).filter(
-        Q(id__in=numeric) | Q(client_id__in=textual)
-    ).update(is_deleted=True, deleted_at=now, updated_at=now)
+    deleted = list(
+        Transaction.objects.filter(user=user, is_deleted=False)
+        .filter(Q(id__in=numeric) | Q(client_id__in=textual)).values_list('id', flat=True)
+    )
+    if deleted:
+        from documents.models import Document
+        Transaction.objects.filter(id__in=deleted).update(is_deleted=True, deleted_at=now, updated_at=now)
+        # Las facturas se conservan, pero dejan de estar vinculadas.
+        Document.objects.filter(transaction_id__in=deleted).update(transaction=None, status='unmatched')
+        Document.objects.filter(suggested_transaction_id__in=deleted).update(
+            suggested_transaction=None, status='unmatched'
+        )
 
 
 def _push_item(user, item: dict) -> tuple:
