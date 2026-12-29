@@ -89,7 +89,7 @@ services:
     environment:
       - POSTGRES_DB=financias
       - POSTGRES_USER=financias
-      - POSTGRES_PASSWORD=tu_password_seguro_db
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:
@@ -101,27 +101,67 @@ services:
     restart: always
     depends_on:
       - database
-    ports:
-      - "80:8000"
     environment:
-      - DEBUG=False
       - DB_HOST=database
       - DB_NAME=financias
       - DB_USER=financias
-      - DB_PASSWORD=tu_password_seguro_db
-      - SECRET_KEY=genera_una_clave_larga_y_aleatoria_aqui
-      - ALLOWED_HOSTS=*
+      - DB_PASSWORD=${DB_PASSWORD}
+      - SECRET_KEY=${SECRET_KEY}
+      - BANKING_ENCRYPTION_KEY=${BANKING_ENCRYPTION_KEY}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD}
+      - ALLOWED_HOSTS=${DOMAIN}
+      - CSRF_TRUSTED_ORIGINS=https://${DOMAIN}
+      - FRONTEND_URL=https://${DOMAIN}
+      - NUM_PROXIES=1
+    volumes:
+      - media:/app/backend/media
+    networks:
+      - financias-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: financias-caddy
+    restart: always
+    depends_on:
+      - web
+    command: caddy reverse-proxy --from ${DOMAIN} --to web:8000
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy:/data
     networks:
       - financias-net
 
 volumes:
   pgdata:
+  media:
+  caddy:
 
 networks:
   financias-net:
     driver: bridge
 ```
 *(Guarda pulsando `Ctrl+O`, `Enter`, y sal con `Ctrl+X`)*.
+
+### Secretos
+
+La app **no arranca** si faltan. Crea un archivo `.env` junto a `docker-compose.yml` (no lo subas a Git):
+
+```bash
+cat > .env <<EOF
+DOMAIN=mi-dominio.com
+DB_PASSWORD=$(openssl rand -hex 24)
+SECRET_KEY=$(openssl rand -hex 48)
+BANKING_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr '+/' '-_')
+ADMIN_PASSWORD=$(openssl rand -hex 12)
+EOF
+chmod 600 .env
+```
+
+> **Si ya tenías la app desplegada:** conserva tu `DB_PASSWORD` actual. Si no habías definido
+> `BANKING_ENCRYPTION_KEY`, tus tokens de Gmail y bancos están cifrados con la clave que era pública:
+> tras el cambio, vuelve a conectar Gmail.
 
 ---
 
@@ -135,11 +175,12 @@ Con todo configurado, solo tienes que levantar tu proyecto. Esto tardará unos m
 docker compose up -d --build
 ```
 
-Cuando termine, ve a la consola de GCP, copia la **IP Externa** de tu máquina virtual y pégala en tu navegador. ¡Tu aplicación estará funcionando!
+Cuando termine, ve a la consola de GCP, copia la **IP Externa** de tu máquina virtual y sigue el paso 5 para abrir la app en `https://tu-dominio`.
 
 ---
 
-## 🌟 Paso 5 (Opcional pero recomendado): Un Dominio y HTTPS
-Para que la aplicación sea segura y profesional, deberías comprar un dominio barato (ej. Namecheap o Cloudflare).
-1. Apunta el Registro `A` de tu dominio a la IP Externa de Google Cloud.
-2. En lugar de exponer el puerto `80:8000` directamente en Docker, puedes poner un contenedor como [Caddy](https://caddyserver.com/) delante para que te genere los certificados HTTPS (candado verde) automáticamente gratis con Let's Encrypt.
+## 🌟 Paso 5: Dominio y HTTPS
+
+HTTPS es obligatorio: la sesión viaja en una cookie que el navegador solo envía por conexión segura.
+Apunta el registro `A` de tu dominio a la IP externa de la máquina. El contenedor `caddy` obtiene y renueva
+el certificado por su cuenta.

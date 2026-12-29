@@ -20,7 +20,7 @@
 #     -e DB_NAME=financias \
 #     -e DB_USER=financias \
 #     -e DB_PASSWORD=financias \
-#     -e SECRET_KEY=$(python -c "import secrets;print(secrets.token_urlsafe(50))") \
+#     -e SECRET_KEY=... -e BANKING_ENCRYPTION_KEY=... -e ALLOWED_HOSTS=mi-dominio.com \
 #     financias
 #
 # Or with Docker network (recommended):
@@ -33,7 +33,7 @@
 #     postgres:17-alpine
 #   docker run -p 8000:8000 --network financias-net \
 #     -e DB_HOST=financias-db \
-#     -e SECRET_KEY=tu-clave-segura \
+#     -e SECRET_KEY=... -e BANKING_ENCRYPTION_KEY=... -e ALLOWED_HOSTS=mi-dominio.com \
 #     financias
 #
 # =============================================================
@@ -88,12 +88,13 @@ RUN mkdir -p logs uploads media
 # Environment defaults (override at runtime)
 # -----------------------------------------------
 ENV DEBUG=False
-ENV SECRET_KEY=change-me-in-production-generate-a-real-key
-ENV ALLOWED_HOSTS=*
+# SECRET_KEY, BANKING_ENCRYPTION_KEY and ALLOWED_HOSTS have no default on purpose:
+# the app refuses to start without its own secrets.
 ENV PORT=8000
 ENV GUNICORN_WORKERS=2
 
 # PostgreSQL defaults
+ENV DB_ENGINE=postgresql
 ENV DB_HOST=localhost
 ENV DB_PORT=5432
 ENV DB_NAME=financias

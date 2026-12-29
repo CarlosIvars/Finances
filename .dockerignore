@@ -13,3 +13,7 @@ test/
 .gemini/
 .vscode/
 .idea/
+backend/media/
+backend/uploads/
+backend/logs/
+mobile/
