@@ -5,10 +5,14 @@ import com.carlosivars.financias.model.Category
 import com.carlosivars.financias.model.Transaction
 import com.carlosivars.financias.model.TransactionSource
 import com.carlosivars.financias.model.TransactionType
+import com.carlosivars.financias.notification.DeduplicationResult
+import com.carlosivars.financias.notification.TransactionDeduplicator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,7 +23,17 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+sealed class NotificationSaveResult {
+    object Saved : NotificationSaveResult()
+    data class Duplicate(val reason: String) : NotificationSaveResult()
+}
+
 class TransactionRepository(context: Context) {
+
+    private companion object {
+        /** Compartido por todas las instancias: el servicio y la actividad crean la suya. */
+        val notificationMutex = Mutex()
+    }
 
     private val db = AppDatabase.getDatabase(context)
     private val transactionDao = db.transactionDao()
@@ -59,6 +73,33 @@ class TransactionRepository(context: Context) {
         val entity = TransactionEntity.fromDomain(transaction, notificationHash)
         val rowId = transactionDao.insertTransaction(entity)
         return rowId != -1L
+    }
+
+    /**
+     * Guarda el movimiento de una notificación salvo que sea un aviso repetido. La comprobación y
+     * la inserción van bajo el mismo cerrojo para que dos avisos simultáneos no se cuelen ambos.
+     */
+    suspend fun saveIfNotDuplicate(transaction: Transaction, notificationHash: String): NotificationSaveResult =
+        notificationMutex.withLock {
+            val recent = getRecentTransactions(TransactionDeduplicator.CROSS_APP_WINDOW_MS * 2)
+            when (val result = TransactionDeduplicator.checkDuplicate(transaction, recent)) {
+                is DeduplicationResult.DuplicateOf -> {
+                    recordMergedPackage(result.existingTransactionId, transaction.metadata["package"])
+                    NotificationSaveResult.Duplicate(result.reason)
+                }
+                is DeduplicationResult.Unique ->
+                    if (saveTransaction(transaction, notificationHash)) NotificationSaveResult.Saved
+                    else NotificationSaveResult.Duplicate("Hash exacto ya registrado")
+            }
+        }
+
+    private suspend fun recordMergedPackage(id: String, packageName: String?) {
+        if (packageName == null) return
+        val entity = transactionDao.getRawTransactionById(id) ?: return
+        val packages = TransactionDeduplicator.packagesOf(entity.toDomain()) + packageName
+        val metadata = JSONObject(entity.metadataJson)
+        metadata.put(TransactionDeduplicator.MERGED_PACKAGES_KEY, packages.joinToString(","))
+        transactionDao.updateTransaction(entity.copy(metadataJson = metadata.toString()))
     }
 
     suspend fun getRecentTransactions(windowMs: Long = 120_000L): List<Transaction> = withContext(Dispatchers.IO) {

@@ -169,6 +169,12 @@ class MainActivity : ComponentActivity() {
                                     onBackClick = { activeSubScreen = null }
                                 )
                             }
+                            SubScreen.NANO_TEST -> {
+                                NanoTestScreen(
+                                    categories = categories,
+                                    onBackClick = { activeSubScreen = null }
+                                )
+                            }
                             SubScreen.PRIVACY -> {
                                 PrivacyScreen(
                                     isNotificationListenerActive = isPermissionGranted,

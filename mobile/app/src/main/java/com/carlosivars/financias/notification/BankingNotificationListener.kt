@@ -4,8 +4,11 @@ import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import com.carlosivars.financias.data.NotificationSaveResult
 import com.carlosivars.financias.data.TransactionRepository
 import com.carlosivars.financias.model.CapturedNotification
+import com.carlosivars.financias.model.Transaction
+import com.carlosivars.financias.model.TransactionType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -124,43 +127,32 @@ class BankingNotificationListener : NotificationListenerService() {
 
             val hash = calculateHash("$packageName|${sbn.id}|${sbn.postTime}|$title|$text")
             serviceScope.launch {
-                // Comprobar si la IA puede afinar la categoría por defecto.
-                val finalTransaction = if (parsedTransaction.category == "Otros gastos" && prefs.isAiCategorizationEnabled) {
-                    val aiCat = CategoryClassifier.classifyWithAi(
-                        merchantOrText = parsedTransaction.description,
-                        amount = parsedTransaction.amount,
-                        isIncome = parsedTransaction.type == com.carlosivars.financias.model.TransactionType.INCOME,
-                        prefs = prefs
-                    )
-                    parsedTransaction.copy(category = aiCat)
-                } else {
-                    parsedTransaction
-                }
-
-                // Comprobación de deduplicación cross-source (ej. Google Wallet + Banco Sabadell)
-                val recentTransactions = repository.getRecentTransactions(TransactionDeduplicator.DEDUP_WINDOW_MS * 2)
-                val dedupResult = TransactionDeduplicator.checkDuplicate(finalTransaction, recentTransactions)
-
-                when (dedupResult) {
-                    is DeduplicationResult.DuplicateOf -> {
-                        Log.w(
-                            TAG,
-                            "⚠️ Transacción duplicada cross-source ignorada: ${dedupResult.reason} (existente: ${dedupResult.existingTransactionId})"
-                        )
+                // Primero se deduplica y guarda; la IA solo ve movimientos nuevos.
+                when (val result = repository.saveIfNotDuplicate(parsedTransaction, hash)) {
+                    is NotificationSaveResult.Duplicate -> {
+                        Log.w(TAG, "Aviso duplicado ignorado: ${result.reason}")
                     }
-                    is DeduplicationResult.Unique -> {
-                        val inserted = repository.saveTransaction(finalTransaction, hash)
-                        if (inserted) {
-                            Log.i(
-                                TAG,
-                                "Movimiento guardado con éxito: ${finalTransaction.description} (${finalTransaction.amount} ${finalTransaction.currency}) [${finalTransaction.category}]"
-                            )
-                        } else {
-                            Log.d(TAG, "Movimiento duplicado ignorado por hash exacto: $hash")
-                        }
+                    is NotificationSaveResult.Saved -> {
+                        Log.i(TAG, "Movimiento guardado: ${parsedTransaction.description} [${parsedTransaction.category}]")
+                        refineCategory(parsedTransaction)
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun refineCategory(transaction: Transaction) {
+        val prefs = repository.securePrefs
+        if (transaction.category != "Otros gastos" || !prefs.isAiCategorizationEnabled) return
+
+        val category = CategoryClassifier.classifyWithAi(
+            merchantOrText = transaction.description,
+            amount = transaction.amount,
+            isIncome = transaction.type == TransactionType.INCOME,
+            prefs = prefs
+        )
+        if (category != transaction.category) {
+            repository.updateCategory(transaction.id, category)
         }
     }
 

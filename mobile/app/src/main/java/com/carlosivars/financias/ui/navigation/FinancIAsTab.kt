@@ -31,5 +31,6 @@ enum class SubScreen(
     CATEGORIES("Categorías", "Árbol jerárquico de categorías y subcategorías", Icons.Default.Category),
     INSIGHTS("Insights IA", "Recomendaciones financieras y detección de anomalías", Icons.Default.AutoAwesome),
     PRIVACY("Privacidad", "Cifrado local SQLCipher y control de datos personales", Icons.Default.Shield),
+    NANO_TEST("Prueba de Nano", "Clasificación en el móvil con Gemini Nano", Icons.Default.Science),
     SETTINGS("Ajustes", "Configuración de IA, backend y preferencias del sistema", Icons.Default.Settings)
 }

@@ -1,6 +1,7 @@
 package com.carlosivars.financias.notification
 
 import com.carlosivars.financias.model.Transaction
+import com.carlosivars.financias.model.TransactionSource
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -11,47 +12,75 @@ sealed class DeduplicationResult {
 
 object TransactionDeduplicator {
 
-    /**
-     * Ventana de tiempo máxima en milisegundos para considerar dos notificaciones
-     * como potenciales duplicados de la misma compra (60 segundos).
-     */
-    const val DEDUP_WINDOW_MS = 60_000L
+    /** Margen para reconocer un reenvío de la misma notificación por la misma app. */
+    const val SAME_APP_WINDOW_MS = 60_000L
+
+    /** Margen entre los avisos de un mismo pago enviados por apps distintas (ej. Wallet y banco). */
+    const val CROSS_APP_WINDOW_MS = 5 * 60_000L
+
+    /** Paquetes cuyos avisos ya se han fusionado en un movimiento, separados por comas. */
+    const val MERGED_PACKAGES_KEY = "merged_packages"
+
+    private const val PACKAGE_KEY = "package"
 
     /**
-     * Evalúa si una nueva transacción candidata es duplicada de alguna transacción
-     * recientemente registrada (ventana de 60s, mismo importe y comercio coincidente o similar).
+     * Decide si la candidata es un aviso repetido de un movimiento ya registrado.
+     *
+     * - Misma app: solo si el texto es idéntico y llega dentro de [SAME_APP_WINDOW_MS].
+     * - Apps distintas: basta importe, tipo y divisa dentro de [CROSS_APP_WINDOW_MS], aunque cada
+     *   una escriba el comercio a su manera. Cada movimiento absorbe como máximo un aviso por app,
+     *   de modo que dos compras iguales seguidas siguen contando como dos.
+     *
+     * Entre varios posibles, gana el de comercio parecido y después el más cercano en el tiempo.
      */
     fun checkDuplicate(
         candidate: Transaction,
         recentTransactions: List<Transaction>
     ): DeduplicationResult {
-        val now = candidate.timestamp
+        val candidatePackage = candidate.metadata[PACKAGE_KEY] ?: return DeduplicationResult.Unique
 
-        for (existing in recentTransactions) {
-            // 1. Debe estar dentro de la ventana de tiempo de deduplicación
-            val timeDiff = abs(now - existing.timestamp)
-            if (timeDiff > DEDUP_WINDOW_MS) continue
-
-            // 2. Mismo tipo (ingreso con ingreso, gasto con gasto)
-            if (candidate.type != existing.type) continue
-
-            // 3. Mismo importe (con tolerancia de 0.01 por posibles redondeos de divisa)
-            if (abs(candidate.amount - existing.amount) > 0.01) continue
-
-            // 4. Misma divisa
-            if (!candidate.currency.equals(existing.currency, ignoreCase = true)) continue
-
-            // 5. Comparar comercio / descripción
-            val isSameMerchant = isMerchantMatch(candidate.description, existing.description)
-            if (isSameMerchant) {
-                return DeduplicationResult.DuplicateOf(
-                    existingTransactionId = existing.id,
-                    reason = "Mismo importe (${candidate.amount} €) y comercio coincidente en ventana de ${timeDiff / 1000}s ('${candidate.description}' vs '${existing.description}')"
-                )
-            }
+        val samePayment = recentTransactions.filter { existing ->
+            existing.source == TransactionSource.NOTIFICATION &&
+                candidate.type == existing.type &&
+                abs(candidate.amount - existing.amount) < 0.005 &&
+                candidate.currency.equals(existing.currency, ignoreCase = true)
         }
 
-        return DeduplicationResult.Unique
+        val repost = samePayment.find { existing ->
+            existing.metadata[PACKAGE_KEY] == candidatePackage &&
+                existing.rawNotificationText == candidate.rawNotificationText &&
+                existing.metadata["raw_title"] == candidate.metadata["raw_title"] &&
+                abs(candidate.timestamp - existing.timestamp) <= SAME_APP_WINDOW_MS
+        }
+        if (repost != null) {
+            return DeduplicationResult.DuplicateOf(repost.id, "Aviso repetido por la misma app")
+        }
+
+        val match = samePayment
+            .filter { existing ->
+                val existingPackage = existing.metadata[PACKAGE_KEY]
+                existingPackage != null &&
+                    candidatePackage !in packagesOf(existing) &&
+                    abs(candidate.timestamp - existing.timestamp) <= CROSS_APP_WINDOW_MS
+            }
+            .minWithOrNull(
+                compareBy<Transaction> { !isMerchantMatch(candidate.description, it.description) }
+                    .thenBy { abs(candidate.timestamp - it.timestamp) }
+            )
+
+        return if (match != null) {
+            DeduplicationResult.DuplicateOf(
+                match.id,
+                "Mismo pago avisado por otra app ('${candidate.description}' y '${match.description}')"
+            )
+        } else {
+            DeduplicationResult.Unique
+        }
+    }
+
+    fun packagesOf(transaction: Transaction): Set<String> {
+        val merged = transaction.metadata[MERGED_PACKAGES_KEY]?.split(",").orEmpty()
+        return (merged + listOfNotNull(transaction.metadata[PACKAGE_KEY])).filter { it.isNotBlank() }.toSet()
     }
 
     /**
