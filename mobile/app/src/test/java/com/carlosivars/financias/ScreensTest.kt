@@ -49,10 +49,12 @@ import java.time.LocalDate
 
 /**
  * Usa las pantallas de verdad y guarda una imagen de cada una en build/screens.
- * Densidad xhdpi porque a 440 dpi Robolectric no termina de medir los diálogos con campos de texto.
+
+ * Las del formulario usan una pantalla pequeña: con la grande, Robolectric no termina de medir ningún
+ * campo de texto dentro de un diálogo (también con uno vacío, sin código de la app).
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "es-rES-w390dp-h844dp-xhdpi")
+@Config(sdk = [34], qualifiers = "es-rES-w390dp-h844dp-440dpi")
 class ScreensTest {
 
     @get:Rule
@@ -107,6 +109,7 @@ class ScreensTest {
     }
 
     @Test
+    @Config(qualifiers = SMALL)
     fun `alta con importe español, categoria y fecha`() {
         var saved: TransactionForm? = null
         show { TransactionFormDialog(Category.ALL, TransactionType.INCOME, {}, { saved = it }) }
@@ -123,6 +126,7 @@ class ScreensTest {
     }
 
     @Test
+    @Config(qualifiers = SMALL)
     fun `editar parte de los datos actuales`() {
         val original = tx("Zara", 1020.5, "Ropa", 40)
         var saved: TransactionForm? = null
@@ -223,5 +227,9 @@ class ScreensTest {
         override suspend fun exportTo(uri: android.net.Uri) = true to ""
         override suspend fun restoreFrom(uri: android.net.Uri) = true to ""
         override suspend fun clearLocalData() = Unit
+    }
+
+    private companion object {
+        const val SMALL = "es-rES-w320dp-h470dp-mdpi"
     }
 }
