@@ -35,7 +35,6 @@ fun HubScreen(
         item {
             ScreenHeader("Más", "Ajustes, avisos del banco y otras herramientas")
         }
-        }
 
         // Elementos de navegación hacia las pantallas secundarias
         items(SubScreen.values()) { screen ->
