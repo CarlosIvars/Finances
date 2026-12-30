@@ -15,6 +15,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -71,7 +72,13 @@ dependencies {
 
     implementation(libs.mlkit.genai.prompt)
 
+    implementation(libs.sqlcipher)
+    implementation(libs.androidx.sqlite)
+
     testImplementation(libs.junit)
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.junit)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

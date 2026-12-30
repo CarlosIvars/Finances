@@ -1,5 +1,6 @@
 package com.carlosivars.financias.ui.screens
 
+import com.carlosivars.financias.data.AppDatabase
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -121,8 +122,12 @@ fun PrivacyScreen(
             item {
                 PrivacyFeatureItem(
                     icon = Icons.Default.Lock,
-                    title = "Cifrado Militar en Reposo",
-                    description = "Base de datos local protegida con SQLCipher (cifrado simétrico AES-256 bits). Las claves se resguardan en el Android Keystore seguro."
+                    title = "Cifrado en Reposo",
+                    description = if (AppDatabase.isEncrypted) {
+                        "Base de datos local cifrada con SQLCipher (AES-256). La clave se protege con el Android Keystore."
+                    } else {
+                        "La base de datos local todavía no está cifrada; se reintentará al reiniciar la app."
+                    }
                 )
             }
 

@@ -1,11 +1,13 @@
 package com.carlosivars.financias.data
 
 import android.content.Context
+import android.util.Log
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
     entities = [TransactionEntity::class, BudgetEntity::class, CategoryEntity::class],
@@ -19,8 +21,16 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun categoryDao(): CategoryDao
 
     companion object {
+        const val NAME = "financias_local.db"
+        private const val TAG = "FinancIAsDatabase"
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        /** Refleja el estado real del fichero; la interfaz lo muestra al usuario. */
+        @Volatile
+        var isEncrypted = false
+            private set
 
         /**
          * Migración 1 -> 2: Crear tabla budgets
@@ -123,11 +133,12 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    "financias_local.db"
-                )
+                INSTANCE ?: build(context.applicationContext).also { INSTANCE = it }
+            }
+        }
+
+        private fun build(context: Context): AppDatabase {
+            val builder = Room.databaseBuilder(context, AppDatabase::class.java, NAME)
                 .addMigrations(
                     MIGRATION_1_2,
                     MIGRATION_2_3,
@@ -138,11 +149,24 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_5_6,
                     MIGRATION_6_7
                 )
-                .build()
 
-                INSTANCE = instance
-                instance
+            DatabaseEncryption.loadLibrary()
+            val file = context.getDatabasePath(NAME)
+            val passphrase = try {
+                DatabaseKey.getOrCreate(context).also { DatabaseEncryption.encryptIfNeeded(file, it) }
+            } catch (e: Exception) {
+                // Con los datos aún en claro es preferible seguir funcionando y reintentar en el
+                // próximo arranque. Si ya están cifrados no hay alternativa: se propaga el error.
+                if (file.exists() && !DatabaseEncryption.isPlaintext(file)) throw e
+                Log.e(TAG, "No se pudo cifrar la base de datos; se reintentará", e)
+                null
             }
+
+            if (passphrase != null) {
+                builder.openHelperFactory(SupportOpenHelperFactory(passphrase.toByteArray()))
+                isEncrypted = true
+            }
+            return builder.build()
         }
     }
 }

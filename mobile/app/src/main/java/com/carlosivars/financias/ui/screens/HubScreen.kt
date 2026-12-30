@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.carlosivars.financias.data.AppDatabase
 import com.carlosivars.financias.ui.navigation.SubScreen
 
 @Composable
@@ -84,13 +85,14 @@ fun HubScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Base de datos local protegida",
+                            text = if (AppDatabase.isEncrypted) "Base de datos local cifrada" else "Base de datos local sin cifrar",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Cifrado AES-256 en reposo mediante SQLCipher",
+                            text = if (AppDatabase.isEncrypted) "Cifrado AES-256 en reposo mediante SQLCipher"
+                                else "No se pudo cifrar; se reintentará al reiniciar la app",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
