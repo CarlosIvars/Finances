@@ -52,6 +52,7 @@ npm-debug.log*
 
 # Test scripts folder (development only)
 test/
+!mobile/app/src/test/
 
 # Gemini artifacts (local development)
 .gemini/
