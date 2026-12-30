@@ -1,7 +1,7 @@
 # 💰 FinancIAs — Intelligent Personal Finance Manager
 
 <p align="center">
-  <strong>Gestión financiera inteligente con IA, Open Banking (PSD2), captura automática de notificaciones bancarias y cumplimiento RGPD.</strong>
+  <strong>Gestión de finanzas personales en web y Android: importa extractos, apunta los pagos del banco solos y sincroniza los dos sitios.</strong>
 </p>
 
 ---
@@ -30,17 +30,18 @@
 
 | Componente | Tecnología | Descripción |
 |---|---|---|
-| **Backend API** | Django 6 + DRF | API REST con JWT, IA integrada, Open Banking y RGPD |
+| **Backend API** | Django 5.2 + DRF | API REST con sesión web y JWT, importación, sincronización e IA opcional |
 | **Frontend Web** | React 19 + Vite + PWA | SPA con gráficos interactivos, modo offline y tema oscuro/claro |
-| **App Móvil** | Kotlin + Jetpack Compose | Captura automática de notificaciones bancarias, SQLite cifrado |
+| **App Móvil** | Kotlin + Jetpack Compose | Lee los avisos de pago del banco y funciona sin conexión |
 
 ### Características Principales
 - 📊 **Dashboard financiero** con KPIs, gráficos y tendencias mensuales
-- 🏦 **Open Banking (PSD2)** — Conexión directa con bancos españoles
-- 📱 **Captura de notificaciones** — Intercepta push de Sabadell, Bizum y Google Wallet
+- 🏦 **Open Banking (PSD2)** — Estructura preparada y banco de demostración. **Aún no conecta con bancos reales**
+- 📱 **Avisos del banco** — La app de Android apunta los pagos al leer las notificaciones de los bancos que elijas
+- 🔄 **Sincronización web ↔ móvil** — En los dos sentidos, sin duplicados y avisando si algo cambió en los dos sitios
 - 🤖 **IA Financiera** — Insights automáticos, detección de anomalías y consejo presupuestario
 - 📁 **Importación de extractos** — Soporta `.xls`, `.xlsx`, `.csv` con categorización automática
-- 🔒 **RGPD/GDPR completo** — Consentimiento granular, exportación de datos, derecho al olvido
+- 🔒 **Privacidad** — Consentimientos por separado, exportación de datos y borrado de la cuenta
 - 🌐 **Modo Offline (PWA)** — IndexedDB + Service Worker con sincronización automática
 - 💰 **Presupuestos mensuales** — Límites por categoría con alertas de exceso
 
@@ -61,7 +62,7 @@
 │         │ REST/JSON  │         │ REST/JSON + JWT                │
 │         ▼            │         ▼                                │
 │   ┌──────────────────┴─────────────────────┐                   │
-│   │        🔧 Backend API (Django 6)       │                   │
+│   │        🔧 Backend API (Django 5.2)     │                   │
 │   │    Django REST Framework + SimpleJWT    │                   │
 │   │                                        │                   │
 │   │  ┌─────────┐  ┌──────────┐  ┌───────┐ │                   │
@@ -92,8 +93,8 @@
 ### Backend
 | Categoría | Tecnología |
 |---|---|
-| Framework | Python 3.12, Django 6.0.2, DRF 3.14+ |
-| Autenticación | JWT (SimpleJWT) — Access 15min, Refresh 1d, rotación + blacklist |
+| Framework | Python 3.12, Django 5.2 LTS, DRF 3.18 |
+| Autenticación | Web: cookie de sesión. Móvil: JWT (acceso 15 min, renovación 30 días con rotación y lista negra) |
 | Base de datos | PostgreSQL 17 (prod) / SQLite3 (dev) |
 | IA/LLM | LM Studio local (DeepSeek R1 8B) → OpenAI (gpt-4o-mini) → Heurístico |
 | Importación | pandas, openpyxl, xlrd |
@@ -108,7 +109,7 @@
 | Gráficos | Recharts (BarChart, PieChart, AreaChart) |
 | Iconos | Lucide React |
 | PWA/Offline | vite-plugin-pwa, Workbox, IndexedDB (idb) |
-| HTTP | Axios con interceptor JWT y cola de refresco |
+| HTTP | Axios con cookie de sesión y CSRF |
 
 ### App Móvil (Android)
 | Categoría | Tecnología |
@@ -174,7 +175,7 @@
 - **Transacciones relacionadas**: Deep-link a las transacciones que generaron la alerta
 - **Marcar como leído**: Automático al expandir, con opción de "leer todo"
 - **Eliminar alerta**: Botón de dismiss individual
-- **Generación on-demand**: Botón "Generar Análisis" con rate-limit (3/hora)
+- **Generación bajo demanda**: Botón "Generar Análisis" (10 por hora)
 
 ### 7. 📁 Importar Movimientos
 - **Drag & Drop**: Zona interactiva con feedback visual (borde + fondo)
@@ -219,34 +220,32 @@
 
 ## 📱 Funcionalidades — App Móvil (Android)
 
-### Navegación (5 pestañas)
-| Pestaña | Funcionalidad |
+| Pestaña | Qué hace |
 |---|---|
-| 🏠 **Inicio** | Balance, ingresos, gastos, tasa de ahorro, acciones rápidas, últimos 5 movimientos |
-| 📝 **Movimientos** | Buscador, filtros (tipo + categoría), FAB para añadir, eliminar con confirmación |
-| 📊 **Análisis** | Desglose por categoría con barras animadas, mayor gasto, total operaciones |
-| 💰 **Presupuestos** | Progreso global, tarjetas por categoría (<80% verde, 80-100% ámbar, >100% rojo) |
-| 🏦 **Bancos** | Estado del listener, entidades rastreadas, simulador de pruebas, log en vivo |
+| **Inicio** | Balance, ingresos y gastos del mes elegido, alta rápida, avisos de movimientos por revisar |
+| **Movimientos** | Búsqueda sin acentos, filtros por mes, tipo y categoría; alta, edición, borrado con deshacer |
+| **Análisis** | Gasto por categoría del mes elegido |
+| **Presupuesto** | Límites mensuales por categoría, compartidos con la web |
+| **Más** | Avisos del banco, categorías, consejos, privacidad y ajustes |
 
-### Captura Automática de Notificaciones
-- **NotificationListenerService**: Intercepta notificaciones de apps bancarias en tiempo real
-- **Apps soportadas**: Banco Sabadell, Google Wallet, Google Pay
-- **Parsing regex**: 5 patrones (Bizum recibido, Bizum enviado, tarjeta Sabadell, Wallet formato 1 y 2)
-- **Categorización automática**: Motor de palabras clave (Mercadona→Alimentación, Repsol→Transporte, etc.)
-- **Deduplicación**: Hash SHA-256 por notificación con índice único en SQLite
-- **Buffer de diagnóstico**: Últimas 150 notificaciones capturadas en memoria para inspección
+### Avisos del banco
+- Lee solo las notificaciones de las apps que elijas y necesita el permiso de acceso a notificaciones.
+- Reconoce compras, Bizum, transferencias, devoluciones, recibos y nóminas de los formatos habituales.
+- Ignora códigos, pagos rechazados, solicitudes, ofertas y saldos.
+- Lo que no reconoce con seguridad, o no está en euros, queda **por revisar**.
+- El mismo pago avisado por el banco y por Google Wallet se guarda una vez.
 
-### Gestión de Datos
-- **Base de datos local**: Room SQLite (`financias_local.db`) con 2 tablas (transactions, budgets)
-- **Cifrado de preferencias**: EncryptedSharedPreferences con AES-256-GCM (Android Keystore)
-- **Backup/Restore**: Exportar JSON al portapapeles / Importar JSON desde portapapeles
-- **Borrado seguro**: Vaciado completo con diálogo de confirmación
+### Sincronización
+- Se entra con el usuario y la contraseña de la web (Más › Ajustes). La contraseña no se guarda.
+- Cada hora, o al pulsar el botón. Primero sube y después descarga; el móvil no se toca hasta tener la descarga completa.
+- Si un movimiento cambió en los dos sitios, la app pregunta con cuál quedarse.
+- Cuentas que solo entran con Google: token creado con `python manage.py generate_sync_token`.
 
-### Ajustes (SettingsScreen)
-- **Estado del cifrado**: Indicador visual del Keystore hardware
-- **Sincronización Cloud**: Campos para URL del servidor y API Key (cifrados)
-- **Test de conexión**: Ping HTTP al backend configurado
-- **Toggles de rastreo**: Activar/desactivar Sabadell, Bizum, Google Wallet individualmente
+### Datos en el móvil
+- Room (SQLite) en el espacio privado de la app. **La base no lleva cifrado propio**: la protege el del teléfono.
+- Sesión y claves en `EncryptedSharedPreferences` (Android Keystore). Sin copia automática a Google.
+- Bloqueo opcional con huella, PIN o patrón. Copia de seguridad a un archivo.
+- La IA (Gemini) está apagada; si se activa, cada persona usa su propia clave.
 
 ---
 
@@ -257,7 +256,11 @@
 |---|---|---|
 | `POST` | `/api/token/` | Obtener par JWT (access + refresh) |
 | `POST` | `/api/token/refresh/` | Refrescar token con rotación y blacklist |
-| `POST` | `/api/register/` | Registro con validación RGPD + auto-login |
+| `POST` | `/api/register/` | Registro; abre sesión |
+| `POST` | `/api/auth/login/` · `/api/auth/logout/` | Sesión web (cookie + CSRF) |
+| `GET` | `/api/auth/me/` · `/api/auth/csrf/` | Usuario actual y token CSRF |
+| `GET` | `/api/auth/google/url/` · `/api/auth/google/callback/` | Entrar con Google |
+| `GET` | `/api/health/` | Comprobación de que el servidor está en marcha (pública) |
 
 ### Recursos Financieros
 | Método | Endpoint | Descripción |
@@ -290,7 +293,7 @@
 |---|---|---|
 | `GET` | `/api/alerts/` | Listar alertas activas |
 | `GET` | `/api/alerts/unread_count/` | Contador de no leídas |
-| `POST` | `/api/alerts/generate_insights/` | Generar análisis IA (3/hora) |
+| `POST` | `/api/alerts/generate_insights/` | Generar análisis IA (10/hora) |
 | `POST` | `/api/alerts/{id}/mark_read/` | Marcar como leída |
 | `POST` | `/api/alerts/mark_all_read/` | Marcar todas como leídas |
 | `POST` | `/api/alerts/{id}/dismiss/` | Descartar alerta |
@@ -298,9 +301,19 @@
 ### Sincronización Móvil
 | Método | Endpoint | Descripción |
 |---|---|---|
-| `GET` | `/api/sync/status/` | Estado del servidor (contadores + timestamp) |
-| `POST` | `/api/sync/pull/` | Descargar cambios desde el servidor |
-| `POST` | `/api/sync/push/` | Enviar transacciones desde móvil |
+| `GET` | `/api/sync/status/` | Comprueba dirección y sesión |
+| `POST` | `/api/sync/pull/` | Cambios desde `since`, por páginas (`paginate`, `cursor`) |
+| `POST` | `/api/sync/push/` | Movimientos, bajas y presupuestos del móvil; devuelve `created`, `conflicts` y `errors` |
+
+`base_updated_at` es la versión del servidor sobre la que se editó: si hay otra más reciente, el movimiento vuelve en `conflicts` y no se cambia nada.
+
+### Facturas y renta
+| Método | Endpoint | Descripción |
+|---|---|---|
+| `GET/POST` | `/api/documents/` | Facturas |
+| `GET` | `/api/documents/{id}/file/` | Archivo de la factura (solo su dueño) |
+| `GET/POST` | `/api/documents/gmail/…` | Conexión con Gmail |
+| `GET` | `/api/tax/…` | Resumen para la renta |
 
 ### Open Banking (PSD2)
 | Método | Endpoint | Descripción |
@@ -352,10 +365,11 @@
 
 ### Móvil (Room SQLite)
 
-| Tabla | Campos Clave |
+| Tabla | Contenido |
 |---|---|
-| `transactions` | id (PK), description, amount, currency, type, category, date, timestamp, source, notificationHash (unique), rawText |
-| `budgets` | categoryId (PK), categoryName, monthlyLimit, colorHex |
+| `transactions` | Movimientos (fecha `yyyy-MM-dd`), estado de subida, id y versión del servidor |
+| `budgets` | Límites mensuales, con los pendientes de subir |
+| `categories` | Copia de las categorías del servidor |
 
 > ⚠️ **Nota**: Los esquemas de backend y móvil son intencionalmente diferentes. Se comunican vía REST API (JSON), no por replicación de BD.
 
@@ -364,15 +378,18 @@
 ## 🔒 Seguridad y RGPD
 
 ### Medidas de Seguridad
-- **JWT con rotación**: Access 15min + Refresh 1d + blacklist automático
+- **Sin valores por defecto en producción**: no arranca sin `SECRET_KEY` y `BANKING_ENCRYPTION_KEY`, ni crea usuarios con contraseña conocida
+- **Sesión**: cookie HttpOnly con CSRF en la web; JWT con rotación y lista negra en el móvil
+- **Archivos privados**: las facturas solo se sirven a su dueño
+- **CSP**: sin scripts en línea
 - **Cifrado de tokens bancarios**: AES Fernet simétrico para access/refresh tokens de Open Banking
-- **Cifrado móvil**: EncryptedSharedPreferences con AES-256-GCM respaldado por Android Keystore
+- **Cifrado móvil**: sesión y claves en EncryptedSharedPreferences (Android Keystore)
 - **Sanitización PII**: Eliminación de DNI/NIE, teléfonos, tarjetas, IBANs antes de enviar al LLM
 - **Headers de seguridad**: HSTS (1 año), SSL redirect, X-Content-Type-Options, HttpOnly cookies
-- **Throttling**: Anónimo 5/min, autenticado 60/min, insights 3/hora
+- **Throttling**: Anónimo 30/min, inicio de sesión 10/min, autenticado 120/min, IA 10/hora
 - **Aislamiento de usuario**: Todos los ViewSets filtran por `request.user`
 
-### Cumplimiento RGPD
+### Funciones relacionadas con el RGPD
 | Artículo | Implementación |
 |---|---|
 | Art. 7 — Consentimiento | Gestión granular con toggles, registro append-only |
@@ -456,14 +473,14 @@ npm run dev
 
 ## ⚙️ Variables de Entorno
 
-Crear `backend/.env`:
+Copia `.env.example` a `backend/.env`:
 
 | Variable | Default | Descripción |
 |---|---|---|
-| `SECRET_KEY` | `dev-only-insecure...` | Clave secreta Django (**cambiar en prod**) |
-| `DEBUG` | `True` | `False` en producción |
+| `SECRET_KEY` | — | Clave secreta de Django. **Obligatoria** con `DEBUG=False` |
+| `DEBUG` | `False` | `True` solo en desarrollo |
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1` | Hosts permitidos |
-| `DB_ENGINE` | `sqlite3` | `postgresql` en producción |
+| `DB_ENGINE` | `sqlite3` | La imagen Docker usa `postgresql` |
 | `DB_NAME` | `financias` | Nombre de la BD PostgreSQL |
 | `DB_USER` | `financias` | Usuario PostgreSQL |
 | `DB_PASSWORD` | `financias` | Contraseña PostgreSQL |
@@ -473,7 +490,10 @@ Crear `backend/.env`:
 | `LM_STUDIO_MODEL` | `deepseek/deepseek-r1-0528-qwen3-8b` | Modelo LLM cargado |
 | `OPENAI_API_KEY` | *(vacío)* | API key OpenAI (fallback) |
 | `BANKING_PROVIDER` | `mock` | Proveedor banking: `mock`/`redsys`/`powens`/`truelayer` |
-| `BANKING_ENCRYPTION_KEY` | *(Fernet base64)* | Clave cifrado tokens bancarios |
+| `BANKING_ENCRYPTION_KEY` | — | Cifra los tokens de Gmail y bancos. **Obligatoria** con `DEBUG=False`. Si cambia, hay que volver a conectarlos |
+| `ADMIN_PASSWORD` | *(vacío)* | Si se define, crea el administrador en el primer arranque |
+| `NUM_PROXIES` | `0` | Proxies de confianza delante de la app |
+| `GOOGLE_CLIENT_ID` · `GOOGLE_CLIENT_SECRET` | *(vacío)* | Entrar con Google y Gmail |
 | `FRONTEND_URL` | `http://localhost:5173` | URL del frontend (CORS + redirects) |
 
 ---
@@ -486,7 +506,7 @@ Crear `backend/.env`:
 | `./dev.sh` | Arranca backend + frontend simultáneamente |
 | `npm run dev` | Servidor Vite con proxy API |
 | `npm run build` | Build producción del frontend |
-| `npm run lint` | ESLint del frontend |
+| `npm run lint` · `npm test` | ESLint y tests del frontend |
 
 ### Backend
 | Comando | Descripción |
@@ -494,37 +514,28 @@ Crear `backend/.env`:
 | `python manage.py migrate` | Aplicar migraciones |
 | `python manage.py createsuperuser` | Crear admin |
 | `python manage.py runserver` | Servidor de desarrollo |
-
-### Utilidades (`test/`)
-| Script | Descripción |
-|---|---|
-| `bulk_import.py` | Importación masiva de extractos para testing |
-| `create_categories.py` | Seed de categorías predeterminadas |
-| `inspect_excel.py` | Inspeccionar estructura de archivo Excel bancario |
-| `reimport_clean.py` | Limpiar y reimportar datos de test |
+| `python manage.py test` | Tests del backend |
 
 ### Móvil
 | Comando | Descripción |
 |---|---|
-| `./mobile/gradlew assembleDebug` | Build APK debug |
-| `./mobile/gradlew test` | Tests unitarios Android |
+| `cd mobile && ./gradlew assembleDebug` | APK de desarrollo |
+| `cd mobile && ./gradlew testDebugUnitTest` | Tests; deja capturas de las pantallas en `app/build/screens` |
+
+GitHub Actions (`.github/workflows/ci.yml`) ejecuta los tests de las tres partes, construye la imagen Docker y deja el APK de cada cambio como descarga («financias-debug-apk»).
+
+> Ese APK va firmado con una clave distinta en cada compilación: sirve para probar en un móvil limpio. Para **actualizar** una app ya instalada sin perder datos, compílala con el mismo Android Studio con el que la instalaste.
 
 ---
 
 ## 🗺 Roadmap
 
-### En Progreso
-- [ ] Motor de deduplicación cross-source (Wallet + Sabadell misma transacción)
-- [ ] Categorización IA on-device (Gemini Nano / API cloud)
-- [ ] Sincronización bidireccional móvil ↔ web
-
-### Planificado
-- [ ] Recategorización manual desde móvil y web
-- [ ] Gráficos interactivos en la app móvil (Recharts equivalente)
-- [ ] Notificaciones push desde el backend
-- [ ] Open Banking real (Redsys/TrueLayer) en producción
-- [ ] Multi-moneda con conversión automática
-- [ ] Metas de ahorro con tracking visual
+- [ ] Conexión real con bancos (Redsys, TrueLayer…)
+- [ ] Verificación del correo al registrarse
+- [ ] Cifrado propio de la base de datos del móvil
+- [ ] Notificaciones push desde el servidor
+- [ ] Varias monedas con conversión automática
+- [ ] Metas de ahorro
 
 ---
 
