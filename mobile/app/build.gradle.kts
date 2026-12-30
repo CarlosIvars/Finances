@@ -56,7 +56,7 @@ android {
                 it.systemProperty("robolectric.offline", "true")
                 it.systemProperty("robolectric.dependency.dir", robolectricDir.get().asFile.path)
                 it.testLogging {
-                    events("failed")
+                    events("passed", "failed")
                     exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
                 }
             }

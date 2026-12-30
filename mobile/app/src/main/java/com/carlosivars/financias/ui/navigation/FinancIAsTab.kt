@@ -30,5 +30,5 @@ enum class SubScreen(
     CATEGORIES("Categorías", "Categorías y subcategorías disponibles", Icons.Default.Category),
     INSIGHTS("Consejos", "Comparación con otros meses, cobros repetidos y pagos fijos", Icons.Default.AutoAwesome),
     PRIVACY("Privacidad", "Dónde están tus datos y cómo borrarlos", Icons.Default.Shield),
-    SETTINGS("Ajustes", "Conexión con la web, bloqueo, apariencia y copias", Icons.Default.Settings)
+    SETTINGS("Ajustes", "Conexión, bloqueo, apariencia y copias", Icons.Default.Settings)
 }

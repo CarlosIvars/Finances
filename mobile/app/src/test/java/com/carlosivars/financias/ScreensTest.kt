@@ -1,5 +1,7 @@
 package com.carlosivars.financias
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
@@ -72,7 +74,9 @@ class ScreensTest {
     private val budgets = listOf(BudgetEntity("leisure", "Ocio", 150.0, "#22c55e"), BudgetEntity("food", "Alimentación", 60.0, "#ef4444"))
 
     private fun show(dark: Boolean = false, content: @Composable () -> Unit) =
-        compose.setContent { FinancIAsTheme(darkTheme = dark, content = content) }
+        compose.setContent {
+            FinancIAsTheme(darkTheme = dark) { Surface(color = MaterialTheme.colorScheme.background, content = content) }
+        }
 
     private fun shot(name: String) = compose.onRoot().captureRoboImage("build/screens/$name.png")
     private fun shotDialog(name: String) = compose.onNode(isDialog()).captureRoboImage("build/screens/$name.png")

@@ -48,7 +48,7 @@ fun MergeConflictDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     "Este movimiento se editó en el móvil y también en la web. ¿Con cuál te quedas?" +
-                        if (remaining > 1) " Después quedan ${remaining - 1} más." else "",
+                        if (remaining > 1) " Después ${if (remaining == 2) "queda 1" else "quedan ${remaining - 1}"} más." else "",
                     fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

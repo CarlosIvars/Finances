@@ -1,5 +1,6 @@
 package com.carlosivars.financias.ui.screens
 
+import com.carlosivars.financias.ui.components.ScreenHeader
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -32,19 +33,8 @@ fun HubScreen(
     ) {
         // Encabezado
         item {
-            Column(modifier = Modifier.padding(bottom = 4.dp)) {
-                Text(
-                    text = "Más",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "Ajustes, avisos del banco y otras herramientas",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            ScreenHeader("Más", "Ajustes, avisos del banco y otras herramientas")
+        }
         }
 
         // Elementos de navegación hacia las pantallas secundarias
