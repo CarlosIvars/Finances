@@ -75,6 +75,9 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Sin caché en las ramas, Maven Central llega a rechazar las descargas por exceso de peticiones.
+          cache-read-only: false
       - run: ./gradlew assembleDebug testDebugUnitTest --stacktrace --continue
       - name: TEMPORAL imagenes en el log
         if: always()

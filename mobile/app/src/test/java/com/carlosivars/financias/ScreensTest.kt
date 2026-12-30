@@ -49,7 +49,7 @@ import java.time.LocalDate
 
 /**
  * Usa las pantallas de verdad y guarda una imagen de cada una en build/screens.
-
+ *
  * Las del formulario usan una pantalla pequeña: con la grande, Robolectric no termina de medir ningún
  * campo de texto dentro de un diálogo (también con uno vacío, sin código de la app).
  */
