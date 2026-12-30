@@ -37,7 +37,7 @@ fun RecategorizeDialog(
         title = {
             Column {
                 Text(
-                    text = "Seleccionar Categoría",
+                    text = "Elige una categoría",
                     color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp

@@ -19,9 +19,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.carlosivars.financias.model.Category
 import com.carlosivars.financias.model.Transaction
-import com.carlosivars.financias.model.TransactionType
+import com.carlosivars.financias.utils.AppDates
 import com.carlosivars.financias.ui.theme.*
-import java.util.Locale
 
 @Composable
 fun TransactionDetailDialog(
@@ -29,15 +28,19 @@ fun TransactionDetailDialog(
     categories: List<Category> = emptyList(),
     onDismiss: () -> Unit,
     onRecategorizeClick: () -> Unit,
-    onDeleteClick: () -> Unit
+    onDeleteClick: () -> Unit,
+    onEditClick: () -> Unit = {},
+    onConfirmClick: () -> Unit = {}
 ) {
-    var showRawDetails by remember { mutableStateOf(false) }
+    val isIncome = transaction.type.isPositive
+    val typeLabel = when {
+        transaction.type.isTransfer -> "Traspaso"
+        isIncome -> "Ingreso"
+        else -> "Gasto"
+    }
+    val amountColor = amountColor(transaction)
 
-    val isIncome = transaction.type == TransactionType.INCOME
-    val amountColor = if (isIncome) IncomeGreen else ExpenseRed
-    val prefix = if (isIncome) "+" else "-"
-
-    val category = Category.findByName(transaction.category, categories)
+    val category = Category.of(transaction, categories)
     val catColor = try {
         Color(android.graphics.Color.parseColor(category.colorHex))
     } catch (_: Exception) {
@@ -77,13 +80,13 @@ fun TransactionDetailDialog(
                     )
                     Column {
                         Text(
-                            text = "Detalle del Movimiento",
+                            text = "Detalle",
                             color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp
                         )
                         Text(
-                            text = transaction.date,
+                            text = AppDates.display(transaction.date),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.sp
                         )
@@ -101,6 +104,31 @@ fun TransactionDetailDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (transaction.needsReview) {
+                    Surface(
+                        color = ReviewAmber.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 4.dp)) {
+                            Text(
+                                text = if (transaction.currency == "EUR") {
+                                    "Por revisar: comprueba el importe, el concepto y la categoría."
+                                } else {
+                                    "Este importe está en ${transaction.currency}. Edítalo y pon lo que te han cobrado en euros para que cuente en tus totales."
+                                },
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (transaction.currency == "EUR") {
+                                TextButton(onClick = onConfirmClick) { Text("Está bien así") }
+                            } else {
+                                TextButton(onClick = onEditClick) { Text("Editar") }
+                            }
+                        }
+                    }
+                }
+
                 // Banner Importe y Concepto
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -126,7 +154,7 @@ fun TransactionDetailDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = String.format(Locale.GERMANY, "%s%,.2f €", prefix, transaction.amount),
+                                text = signedAmount(transaction),
                                 color = amountColor,
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -136,7 +164,7 @@ fun TransactionDetailDialog(
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
-                                    text = if (isIncome) "Ingreso" else "Gasto",
+                                    text = typeLabel,
                                     color = if (isIncome) IncomeGreen else MaterialTheme.colorScheme.primary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -212,11 +240,11 @@ fun TransactionDetailDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "INFORMACIÓN DEL PAGO",
+                                text = "Datos del pago",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.sp
+                                letterSpacing = 0.sp
                             )
 
                             if (card != null) {
@@ -231,7 +259,7 @@ fun TransactionDetailDialog(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Column {
-                                        Text("Tarjeta empleada", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
+                                        Text("Tarjeta", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
                                         Text(card, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                     }
                                 }
@@ -249,7 +277,7 @@ fun TransactionDetailDialog(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Column {
-                                        Text("Origen / Entidad", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
+                                        Text("Banco", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
                                         Text(source, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                     }
                                 }
@@ -267,7 +295,7 @@ fun TransactionDetailDialog(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Column {
-                                        Text("Fecha/hora de la operación bancaria", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
+                                        Text("Fecha y hora según el banco", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
                                         Text(opDate, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                     }
                                 }
@@ -306,11 +334,11 @@ fun TransactionDetailDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "NOTIFICACIÓN ORIGINAL",
+                                text = "Aviso del banco",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.sp
+                                letterSpacing = 0.sp
                             )
                             if (!rawTitle.isNullOrBlank()) {
                                 Text(
@@ -332,64 +360,15 @@ fun TransactionDetailDialog(
                         }
                     }
                 }
-
-                // Desplegable de Metadatos Técnicos
-                if (metadata.isNotEmpty()) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showRawDetails = !showRawDetails }
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (showRawDetails) "Ocultar metadatos técnicos" else "Ver metadatos técnicos (${metadata.size})",
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Icon(
-                                if (showRawDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        if (showRawDetails) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    metadata.forEach { (key, value) ->
-                                        Text(
-                                            text = "$key: $value",
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         },
         confirmButton = {
             Button(
-                onClick = onDismiss,
+                onClick = onEditClick,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
             ) {
-                Text("Aceptar", color = MaterialTheme.colorScheme.onPrimary)
+                Text("Editar", color = MaterialTheme.colorScheme.onPrimary)
             }
         },
         dismissButton = {

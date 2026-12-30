@@ -8,6 +8,7 @@ val PrimaryBlueHover = Color(0xFF2563EB)
 val IncomeGreen = Color(0xFF10B981)
 val IncomeGreenBg = Color(0x1A10B981)
 val ExpenseRed = Color(0xFFEF4444)
+val ReviewAmber = Color(0xFFF59E0B)
 val ExpenseRedBg = Color(0x1AEF4444)
 
 // Dark Palette (matching web dark mode: bg #0b1120, surface #1e293b)

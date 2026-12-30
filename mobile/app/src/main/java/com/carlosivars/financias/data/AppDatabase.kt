@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [TransactionEntity::class, BudgetEntity::class, CategoryEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -19,6 +19,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun categoryDao(): CategoryDao
 
     companion object {
+        const val DATABASE_NAME = "financias_local.db"
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -121,23 +123,54 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Fechas en formato yyyy-MM-dd (antes dd/MM/yyyy HH:mm, que dejaba los movimientos fuera de su mes),
+         * versión del servidor para detectar conflictos y presupuestos que se suben a la web.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `serverUpdatedAt` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `budgets` ADD COLUMN `pendingSync` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    UPDATE `transactions`
+                    SET `date` = substr(`date`, 7, 4) || '-' || substr(`date`, 4, 2) || '-' || substr(`date`, 1, 2)
+                    WHERE `date` LIKE '__/__/____%'
+                    """.trimIndent()
+                )
+                // Los descargados llevaban como hora la de la descarga y salían como recién hechos.
+                db.execSQL(
+                    """
+                    UPDATE `transactions`
+                    SET `timestamp` = CAST(strftime('%s', substr(`date`, 1, 10) || ' 12:00:00') AS INTEGER) * 1000
+                    WHERE `notificationHash` LIKE 'server_sync_%' AND `date` LIKE '____-__-__%'
+                    """.trimIndent()
+                )
+                // Un error guardaba todos los movimientos descargados con el identificador «null», uno sobre otro.
+                db.execSQL("DELETE FROM `transactions` WHERE `id` = 'null'")
+            }
+        }
+
+        val ALL_MIGRATIONS = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_1_4,
+            MIGRATION_2_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8
+        )
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
-                    "financias_local.db"
+                    DATABASE_NAME
                 )
-                .addMigrations(
-                    MIGRATION_1_2,
-                    MIGRATION_2_3,
-                    MIGRATION_3_4,
-                    MIGRATION_1_4,
-                    MIGRATION_2_4,
-                    MIGRATION_4_5,
-                    MIGRATION_5_6,
-                    MIGRATION_6_7
-                )
+                .addMigrations(*ALL_MIGRATIONS)
                 .build()
 
                 INSTANCE = instance

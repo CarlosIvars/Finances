@@ -211,6 +211,9 @@ def _changes(existing, item, category) -> dict:
     if category and category.id != existing.category_id:
         changes['category'] = category
         changes['is_pending'] = False
+    elif category and existing.is_pending and item.get('base_updated_at'):
+        # Confirmado en el móvil: solo envía la categoría cuando ya no está por revisar.
+        changes['is_pending'] = False
     return changes
 
 

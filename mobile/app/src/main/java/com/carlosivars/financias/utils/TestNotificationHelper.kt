@@ -97,63 +97,17 @@ object TestNotificationHelper {
         }
     }
 
-    fun sendFakeSabadellBizumReceived(context: Context, amount: Double = 10.0, sender: String = "Carlos") {
-        val amountStr = String.format(java.util.Locale.US, "%.2f", amount).replace('.', ',')
-        postRealSystemNotification(
-            context = context,
-            title = "Banco Sabadell",
-            text = "Has recibido un Bizum de $amountStr EUR de $sender.",
-            packageName = "net.inverline.bancosabadell.officelocator.android"
-        )
+    /** Avisos como los que envía cada banco. */
+    enum class Sample(val label: String, val title: String, val text: String, val packageName: String) {
+        BIZUM("Bizum", "Banco Sabadell", "Has recibido un Bizum de 10,00 EUR de Carlos.", "net.inverline.bancosabadell.officelocator.android"),
+        SABADELL("Sabadell", "Banco Sabadell", "Pago con tarjeta de 34,00 EUR en Mercadona.", "net.inverline.bancosabadell.officelocator.android"),
+        WALLET("Wallet", "Google Wallet", "45,00 € en Repsol", "com.google.android.apps.walletnfcrel"),
+        BBVA("BBVA", "BBVA", "Has realizado un pago de 18,50 € en ZARA con tu tarjeta BBVA.", "com.bbva.bbvacontigo"),
+        SANTANDER("Santander", "Santander", "Compra con tarjeta Santander de 22,00 EUR en Decathlon.", "es.santander.apps.android"),
+        REVOLUT("Revolut", "Revolut", "Has gastado 9,20 € en Starbucks", "com.revolut.revolut"),
+        UNKNOWN("Dudoso", "Banco", "Movimiento: cargo realizado 1.234,56 €", "com.bbva.bbvacontigo")
     }
 
-    fun sendFakeSabadellCardPayment(context: Context, amount: Double = 34.0, merchant: String = "Mercadona") {
-        val amountStr = String.format(java.util.Locale.US, "%.2f", amount).replace('.', ',')
-        postRealSystemNotification(
-            context = context,
-            title = "Banco Sabadell",
-            text = "Pago con tarjeta de $amountStr EUR en $merchant.",
-            packageName = "net.inverline.bancosabadell.officelocator.android"
-        )
-    }
-
-    fun sendFakeWalletNotification(context: Context, amount: Double = 45.0, merchant: String = "Repsol") {
-        val amountStr = String.format(java.util.Locale.US, "%.2f", amount).replace('.', ',')
-        postRealSystemNotification(
-            context = context,
-            title = "Google Wallet",
-            text = "$amountStr € en $merchant",
-            packageName = "com.google.android.apps.walletnfcrel"
-        )
-    }
-
-    fun sendFakeBbvaPayment(context: Context, amount: Double = 18.50, merchant: String = "ZARA") {
-        val amountStr = String.format(java.util.Locale.US, "%.2f", amount).replace('.', ',')
-        postRealSystemNotification(
-            context = context,
-            title = "BBVA",
-            text = "Has realizado un pago de $amountStr € en $merchant con tu tarjeta BBVA.",
-            packageName = "com.bbva.bbvacontigo"
-        )
-    }
-
-    fun sendFakeSantanderPayment(context: Context, amount: Double = 22.0, merchant: String = "Decathlon") {
-        val amountStr = String.format(java.util.Locale.US, "%.2f", amount).replace('.', ',')
-        postRealSystemNotification(
-            context = context,
-            title = "Santander",
-            text = "Compra con tarjeta Santander de $amountStr EUR en $merchant.",
-            packageName = "es.santander.apps.android"
-        )
-    }
-
-    fun sendFakeRevolutPayment(context: Context, amount: Double = 9.20, merchant: String = "Starbucks") {
-        val amountStr = String.format(java.util.Locale.US, "%.2f", amount).replace('.', ',')
-        postRealSystemNotification(
-            context = context,
-            title = "Revolut",
-            text = "Has gastado $amountStr € en $merchant",
-            packageName = "com.revolut.revolut"
-        )
-    }
+    fun sendSample(context: Context, sample: Sample) =
+        postRealSystemNotification(context, sample.title, sample.text, packageName = sample.packageName)
 }

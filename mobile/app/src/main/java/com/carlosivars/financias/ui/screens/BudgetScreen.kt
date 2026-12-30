@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,10 +30,14 @@ import androidx.compose.ui.unit.sp
 import com.carlosivars.financias.data.BudgetEntity
 import com.carlosivars.financias.model.Category
 import com.carlosivars.financias.model.Transaction
-import com.carlosivars.financias.model.TransactionType
+import com.carlosivars.financias.model.expenses
+import com.carlosivars.financias.model.inMonth
+import com.carlosivars.financias.ui.components.MonthSaver
+import com.carlosivars.financias.ui.components.MonthSelector
 import com.carlosivars.financias.ui.components.CategoryIcon
 import com.carlosivars.financias.ui.components.EditBudgetDialog
 import com.carlosivars.financias.ui.theme.*
+import java.time.YearMonth
 import java.util.Locale
 
 private data class SubcategoryBudgetItem(
@@ -62,19 +67,16 @@ fun BudgetScreen(
     var categoryToEdit by remember { mutableStateOf<Pair<Category, Double>?>(null) }
     val expandedCategories = remember { mutableStateMapOf<String, Boolean>() }
 
-    val expenseTransactions = remember(transactions) {
-        transactions.filter { it.type == TransactionType.EXPENSE }
-    }
+    var month by rememberSaveable(stateSaver = MonthSaver) { mutableStateOf<YearMonth?>(YearMonth.now()) }
+
+    // Los límites son mensuales: se comparan solo con lo gastado en el mes elegido.
+    val expenseTransactions = remember(transactions, month) { transactions.inMonth(month).expenses() }
 
     // Gasto directo asignado a cada categoría canónica
     val directSpentByCategory = remember(expenseTransactions, categories) {
         val map = mutableMapOf<String, Double>()
         for (tx in expenseTransactions) {
-            val matchedCat = if (tx.categoryServerId != null) {
-                categories.find { it.id == tx.categoryServerId.toString() } ?: Category.findByName(tx.category, categories)
-            } else {
-                Category.findByName(tx.category, categories)
-            }
+            val matchedCat = Category.of(tx, categories)
             val current = map[matchedCat.id] ?: 0.0
             map[matchedCat.id] = current + tx.amount
         }
@@ -160,13 +162,16 @@ fun BudgetScreen(
     }
 
     // Totales Globales: Sin doble contabilización
-    val totalRealSpent = remember(expenseTransactions) {
-        expenseTransactions.sumOf { it.amount }
-    }
     val totalBudget = remember(treeItems) {
         treeItems.sumOf { it.effectiveLimit }
     }
-    val globalProgress = if (totalBudget > 0) (totalRealSpent / totalBudget).toFloat().coerceIn(0f, 1f) else 0f
+    // Lo gastado en categorías sin límite no se puede comparar con el presupuesto.
+    val budgetedSpent = remember(treeItems) {
+        treeItems.filter { it.effectiveLimit > 0 }.sumOf { item ->
+            if (item.directLimit > 0) item.totalSpent else item.subcategories.filter { it.limit > 0 }.sumOf { it.spent }
+        }
+    }
+    val globalProgress = if (totalBudget > 0) (budgetedSpent / totalBudget).toFloat().coerceIn(0f, 1f) else 0f
 
     LazyColumn(
         modifier = Modifier
@@ -185,12 +190,14 @@ fun BudgetScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Controla tus límites de gasto con desglose en árbol",
+                    text = "Límite mensual para cada categoría",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp
                 )
             }
         }
+
+        item { MonthSelector(month, { month = it ?: YearMonth.now() }, allowAll = false) }
 
         // Resumen Global
         item {
@@ -211,7 +218,7 @@ fun BudgetScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("Total Presupuestado", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                            Text("Presupuesto", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = String.format(Locale.GERMANY, "%,.2f €", totalBudget),
@@ -222,11 +229,11 @@ fun BudgetScreen(
                         }
 
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("Gastado", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                            Text("Gastado en ellas", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = String.format(Locale.GERMANY, "%,.2f €", totalRealSpent),
-                                color = if (totalBudget > 0 && totalRealSpent > totalBudget) ExpenseRed else IncomeGreen,
+                                text = String.format(Locale.GERMANY, "%,.2f €", budgetedSpent),
+                                color = if (totalBudget > 0 && budgetedSpent > totalBudget) ExpenseRed else IncomeGreen,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -241,7 +248,7 @@ fun BudgetScreen(
                             .fillMaxWidth()
                             .height(10.dp)
                             .clip(RoundedCornerShape(5.dp)),
-                        color = if (totalBudget > 0 && totalRealSpent > totalBudget) ExpenseRed else MaterialTheme.colorScheme.primary,
+                        color = if (totalBudget > 0 && budgetedSpent > totalBudget) ExpenseRed else MaterialTheme.colorScheme.primary,
                         trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
                     )
 
@@ -249,13 +256,13 @@ fun BudgetScreen(
 
                     Text(
                         text = if (totalBudget <= 0) {
-                            "Asigna presupuestos a tus categorías para controlar tus gastos"
-                        } else if (totalRealSpent <= totalBudget) {
-                            String.format(Locale.GERMANY, "Te quedan %,.2f € disponibles este mes", totalBudget - totalRealSpent)
+                            "Pon un límite a las categorías que quieras controlar"
+                        } else if (budgetedSpent <= totalBudget) {
+                            String.format(Locale.GERMANY, "Quedan %,.2f €", totalBudget - budgetedSpent)
                         } else {
-                            String.format(Locale.GERMANY, "¡Has excedido tu presupuesto por %,.2f €!", totalRealSpent - totalBudget)
+                            String.format(Locale.GERMANY, "Te has pasado %,.2f €", budgetedSpent - totalBudget)
                         },
-                        color = if (totalBudget > 0 && totalRealSpent > totalBudget) ExpenseRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (totalBudget > 0 && budgetedSpent > totalBudget) ExpenseRed else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -266,7 +273,7 @@ fun BudgetScreen(
         // Título Categorías
         item {
             Text(
-                text = "Límites por Categoría",
+                text = "Por categoría",
                 color = MaterialTheme.colorScheme.onBackground,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold
@@ -328,9 +335,9 @@ fun BudgetScreen(
                                 )
                                 Text(
                                     text = if (item.effectiveLimit > 0) {
-                                        String.format(Locale.GERMANY, "Gastado: %,.2f € / %,.2f €", item.totalSpent, item.effectiveLimit)
+                                        String.format(Locale.GERMANY, "%,.2f € de %,.2f €", item.totalSpent, item.effectiveLimit)
                                     } else {
-                                        String.format(Locale.GERMANY, "Gastado: %,.2f € (Sin límite)", item.totalSpent)
+                                        String.format(Locale.GERMANY, "%,.2f € · sin límite", item.totalSpent)
                                     },
                                     color = statusColor,
                                     fontSize = 12.sp,
@@ -346,7 +353,7 @@ fun BudgetScreen(
                             IconButton(onClick = { categoryToEdit = Pair(item.category, item.directLimit) }) {
                                 Icon(
                                     Icons.Default.Edit,
-                                    contentDescription = "Editar presupuesto padre",
+                                    contentDescription = "Cambiar el límite de ${item.category.name}",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -396,7 +403,7 @@ fun BudgetScreen(
                                     text = if (item.totalSpent <= item.effectiveLimit) {
                                         String.format(Locale.GERMANY, "Quedan %,.2f €", item.effectiveLimit - item.totalSpent)
                                     } else {
-                                        String.format(Locale.GERMANY, "Excedido por %,.2f €", item.totalSpent - item.effectiveLimit)
+                                        String.format(Locale.GERMANY, "%,.2f € de más", item.totalSpent - item.effectiveLimit)
                                     },
                                     color = statusColor,
                                     fontSize = 11.sp,
@@ -418,13 +425,13 @@ fun BudgetScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "${item.subcategories.size} subcategorías anidadas",
+                                text = "${item.subcategories.size} subcategorías",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = if (isExpanded) "Ocultar desglose ▲" else "Ver desglose ▼",
+                                text = if (isExpanded) "Ocultar" else "Ver",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Medium
@@ -471,7 +478,7 @@ fun BudgetScreen(
                                         )
                                         Column {
                                             Text(
-                                                text = "Gasto directo (${item.category.name})",
+                                                text = "${item.category.name}, en general",
                                                 fontSize = 13.sp,
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 fontWeight = FontWeight.Medium
@@ -586,7 +593,7 @@ fun BudgetScreen(
                                                 )
                                             } else {
                                                 Text(
-                                                    text = "Sin límite individual",
+                                                    text = "Sin límite propio",
                                                     fontSize = 10.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -600,7 +607,7 @@ fun BudgetScreen(
                                     ) {
                                         Icon(
                                             Icons.Default.Edit,
-                                            contentDescription = "Editar presupuesto subcategoría",
+                                            contentDescription = "Cambiar el límite de ${sub.category.name}",
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(16.dp)
                                         )

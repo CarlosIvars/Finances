@@ -9,7 +9,13 @@ data class Category(
     val parentId: String? = null,
     val parentName: String? = null
 ) {
+    val fullName: String get() = if (parentName.isNullOrBlank()) name else "$parentName › $name"
+
     companion object {
+        /** La categoría de un movimiento: primero por identificador, que no cambia aunque se renombre. */
+        fun of(tx: Transaction, categories: List<Category>): Category =
+            tx.categoryServerId?.let { id -> categories.find { it.id == id.toString() } } ?: findByName(tx.category, categories)
+
         val ALL = listOf(
             Category("food", "Alimentación", "restaurant", "#ef4444"),
             Category("supermarket", "Supermercado", "shopping_cart", "#ef4444", parentId = "food", parentName = "Alimentación"),

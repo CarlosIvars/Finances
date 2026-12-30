@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,9 +21,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.carlosivars.financias.model.Category
 import com.carlosivars.financias.model.Transaction
-import com.carlosivars.financias.model.TransactionType
+import com.carlosivars.financias.model.countable
+import com.carlosivars.financias.model.expenses
+import com.carlosivars.financias.model.inMonth
+import com.carlosivars.financias.ui.components.MonthSaver
+import com.carlosivars.financias.ui.components.MonthSelector
 import com.carlosivars.financias.ui.components.CategoryIcon
 import com.carlosivars.financias.ui.theme.*
+import java.time.YearMonth
 import java.util.Locale
 
 @Composable
@@ -30,14 +36,15 @@ fun AnalyticsScreen(
     transactions: List<Transaction>,
     categories: List<Category> = emptyList()
 ) {
-    val expenseTransactions = transactions.filter { it.type == TransactionType.EXPENSE }
+    var month by rememberSaveable(stateSaver = MonthSaver) { mutableStateOf<YearMonth?>(YearMonth.now()) }
+    val visible = remember(transactions, month) { transactions.inMonth(month).countable() }
+    val expenseTransactions = remember(visible) { visible.expenses() }
     val totalExpense = expenseTransactions.sumOf { it.amount }
-    val totalIncome = transactions.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
 
     // Agrupación por categoría
-    val categoryTotals = remember(transactions) {
+    val categoryTotals = remember(expenseTransactions, categories) {
         expenseTransactions
-            .groupBy { it.category }
+            .groupBy { Category.of(it, categories).name }
             .mapValues { entry -> entry.value.sumOf { it.amount } }
             .toList()
             .sortedByDescending { it.second }
@@ -56,18 +63,20 @@ fun AnalyticsScreen(
         item {
             Column {
                 Text(
-                    text = "Análisis Financiero",
+                    text = "Análisis",
                     color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Distribución y tendencias de tus hábitos de gasto",
+                    text = "En qué se va tu dinero",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp
                 )
             }
         }
+
+        item { MonthSelector(month, { month = it }) }
 
         // Resumen General
         item {
@@ -85,7 +94,7 @@ fun AnalyticsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Gasto Total Acumulado", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                        Text("Total gastado", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = String.format(Locale.GERMANY, "%,.2f €", totalExpense),
@@ -126,7 +135,7 @@ fun AnalyticsScreen(
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text("Mayor Gasto", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Text("Donde más gastas", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -171,17 +180,17 @@ fun AnalyticsScreen(
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text("Operaciones", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Text("Movimientos", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "${transactions.size}",
+                            text = "${visible.size}",
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "${expenseTransactions.size} gastos, ${transactions.size - expenseTransactions.size} ingresos",
+                            text = "${expenseTransactions.size} gastos, ${visible.size - expenseTransactions.size} ingresos",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 11.sp
                         )
@@ -193,7 +202,7 @@ fun AnalyticsScreen(
         // Título Desglose por Categoría
         item {
             Text(
-                text = "Gastos por Categoría",
+                text = "Gastos por categoría",
                 color = MaterialTheme.colorScheme.onBackground,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold
@@ -216,7 +225,7 @@ fun AnalyticsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "Aún no hay gastos para analizar",
+                            text = "No hay gastos en este periodo",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 14.sp
                         )

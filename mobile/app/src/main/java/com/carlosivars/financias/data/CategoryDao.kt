@@ -15,6 +15,12 @@ interface CategoryDao {
     @Query("SELECT serverId FROM categories WHERE name = :name COLLATE NOCASE LIMIT 1")
     suspend fun findServerIdByName(name: String): Int?
 
+    @Query("SELECT * FROM categories WHERE serverId = :serverId LIMIT 1")
+    suspend fun getById(serverId: Int): CategoryEntity?
+
+    @Query("SELECT * FROM categories WHERE name = :name COLLATE NOCASE LIMIT 1")
+    suspend fun getByName(name: String): CategoryEntity?
+
     @Query("DELETE FROM categories")
     suspend fun clear()
 

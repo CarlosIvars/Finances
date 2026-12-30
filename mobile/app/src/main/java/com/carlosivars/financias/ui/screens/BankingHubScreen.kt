@@ -1,5 +1,9 @@
 package com.carlosivars.financias.ui.screens
 
+import android.content.Context
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.carlosivars.financias.utils.TestNotificationHelper
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -39,12 +43,7 @@ fun BankingHubScreen(
     securePrefs: SecurePreferencesManager,
     isTrackerActive: Boolean,
     onOpenSettings: () -> Unit,
-    onTriggerTestBizum: () -> Unit,
-    onTriggerTestSabadellCard: () -> Unit,
-    onTriggerTestWallet: () -> Unit,
-    onTriggerTestBbva: (() -> Unit)? = null,
-    onTriggerTestSantander: (() -> Unit)? = null,
-    onTriggerTestRevolut: (() -> Unit)? = null,
+    onTriggerTest: ((Context, TestNotificationHelper.Sample) -> Unit)? = null,
     onBackClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -112,13 +111,13 @@ fun BankingHubScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Bancos & Rastreo",
+                            text = "Avisos del banco",
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Colección de apps instaladas en tu móvil",
+                            text = "Los pagos se apuntan solos al leer estos avisos",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -190,13 +189,13 @@ fun BankingHubScreen(
 
                                 Column {
                                     Text(
-                                        text = "Rastreador de Pagos",
+                                        text = "Lectura de avisos",
                                         color = MaterialTheme.colorScheme.onSurface,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp
                                     )
                                     Text(
-                                        text = if (isTrackerActive) "Activo y escuchando en segundo plano" else "Requiere permiso de notificaciones",
+                                        text = if (isTrackerActive) "Activada" else "Falta el permiso para leer notificaciones",
                                         color = if (isTrackerActive) IncomeGreen else ExpenseRed,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium
@@ -246,15 +245,15 @@ fun BankingHubScreen(
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Text(
-                                        text = "Apps Rastreadas en tu Móvil",
+                                        text = "Apps que se leen",
                                         color = MaterialTheme.colorScheme.onSurface,
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                                 Text(
-                                    text = if (isLoadingApps) "Escaneando aplicaciones instaladas..."
-                                           else "$activeCount apps activadas de ${installedApps.size} instaladas",
+                                    text = if (isLoadingApps) "Buscando apps…"
+                                           else "$activeCount activadas",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 12.sp
                                 )
@@ -312,7 +311,7 @@ fun BankingHubScreen(
                                     }
                                 } else {
                                     Text(
-                                        text = "Apps financieras y de pago detectadas en este dispositivo:",
+                                        text = "Bancos y apps de pago de este móvil",
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium
@@ -361,7 +360,7 @@ fun BankingHubScreen(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Text(
-                                                text = "Añadir otra aplicación instalada (${otherInstalledApps.size})",
+                                                text = "Añadir otra app",
                                                 color = MaterialTheme.colorScheme.primary,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold
@@ -384,7 +383,7 @@ fun BankingHubScreen(
                                             OutlinedTextField(
                                                 value = otherAppsSearchQuery,
                                                 onValueChange = { otherAppsSearchQuery = it },
-                                                placeholder = { Text("Buscar en todas las apps instaladas...", fontSize = 12.sp) },
+                                                placeholder = { Text("Buscar app", fontSize = 12.sp) },
                                                 leadingIcon = {
                                                     Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 },
@@ -430,109 +429,14 @@ fun BankingHubScreen(
                 }
             }
 
-            // 3. Simulador de Pruebas
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(16.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Science,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "Simulador de Pruebas Bancarias",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Text(
-                            text = "Lanza notificaciones de prueba para verificar el código programático de detección:",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = onTriggerTestBizum,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                            ) {
-                                Text("Bizum (+10€)", fontSize = 11.sp, maxLines = 1)
-                            }
-
-                            OutlinedButton(
-                                onClick = onTriggerTestSabadellCard,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                            ) {
-                                Text("Sabadell (-34€)", fontSize = 11.sp, maxLines = 1)
-                            }
-
-                            OutlinedButton(
-                                onClick = onTriggerTestWallet,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                            ) {
-                                Text("Wallet (-45€)", fontSize = 11.sp, maxLines = 1)
-                            }
-                        }
-
-                        if (onTriggerTestBbva != null || onTriggerTestSantander != null || onTriggerTestRevolut != null) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (onTriggerTestBbva != null) {
-                                    OutlinedButton(
-                                        onClick = onTriggerTestBbva,
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                                    ) {
-                                        Text("BBVA (-18€)", fontSize = 11.sp, maxLines = 1)
-                                    }
-                                }
-                                if (onTriggerTestSantander != null) {
-                                    OutlinedButton(
-                                        onClick = onTriggerTestSantander,
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                                    ) {
-                                        Text("Santander (-22€)", fontSize = 11.sp, maxLines = 1)
-                                    }
-                                }
-                                if (onTriggerTestRevolut != null) {
-                                    OutlinedButton(
-                                        onClick = onTriggerTestRevolut,
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                                    ) {
-                                        Text("Revolut (-9€)", fontSize = 11.sp, maxLines = 1)
-                                    }
-                                }
+            // 3. Solo en compilaciones de desarrollo
+            if (onTriggerTest != null) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Avisos de prueba (solo desarrollo)", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TestNotificationHelper.Sample.entries.forEach { sample ->
+                                OutlinedButton(onClick = { onTriggerTest(context, sample) }) { Text(sample.label, fontSize = 12.sp) }
                             }
                         }
                     }
@@ -548,13 +452,13 @@ fun BankingHubScreen(
                 ) {
                     Column {
                         Text(
-                            text = "Registro en Vivo (${filteredNotifications.size})",
+                            text = "Últimos avisos (${filteredNotifications.size})",
                             color = MaterialTheme.colorScheme.onBackground,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Solo notificaciones de las apps seleccionadas",
+                            text = "Desde que abriste la app. No se guardan.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 11.sp
                         )
@@ -618,13 +522,13 @@ fun BankingHubScreen(
                                 modifier = Modifier.size(32.dp)
                             )
                             Text(
-                                text = "Sin notificaciones de las apps activas",
+                                text = "Todavía no ha llegado ninguno",
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Cuando recibas un aviso bancario de las apps seleccionadas se registrará aquí en tiempo real.",
+                                text = "Cuando tu banco te avise de un pago, lo verás aquí y en Movimientos.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 12.sp,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -721,13 +625,6 @@ fun InstalledAppRowItem(
                         }
                     }
                 }
-                Text(
-                    text = app.packageName,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1
-                )
             }
         }
 
@@ -817,12 +714,6 @@ fun CapturedNotificationItem(
                 lineHeight = 17.sp
             )
 
-            Text(
-                text = notif.packageName,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace
-            )
         }
     }
 }

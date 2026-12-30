@@ -19,17 +19,16 @@ enum class FinancIAsTab(
 }
 
 /**
- * Pantallas y vistas completas accesibles desde el Hub "Más",
- * logrando equivalencia 100% con todas las secciones de la versión web.
+ * Pantallas accesibles desde «Más».
  */
 enum class SubScreen(
     val title: String,
     val subtitle: String,
     val icon: ImageVector
 ) {
-    BANKING("Bancos", "Colección de apps rastreadas y registro en vivo", Icons.Default.AccountBalance),
-    CATEGORIES("Categorías", "Árbol jerárquico de categorías y subcategorías", Icons.Default.Category),
-    INSIGHTS("Insights IA", "Recomendaciones financieras y detección de anomalías", Icons.Default.AutoAwesome),
-    PRIVACY("Privacidad", "Cifrado local SQLCipher y control de datos personales", Icons.Default.Shield),
-    SETTINGS("Ajustes", "Configuración de IA, backend y preferencias del sistema", Icons.Default.Settings)
+    BANKING("Avisos del banco", "Qué apps se leen para apuntar tus pagos", Icons.Default.AccountBalance),
+    CATEGORIES("Categorías", "Categorías y subcategorías disponibles", Icons.Default.Category),
+    INSIGHTS("Consejos", "Comparación con otros meses, cobros repetidos y pagos fijos", Icons.Default.AutoAwesome),
+    PRIVACY("Privacidad", "Dónde están tus datos y cómo borrarlos", Icons.Default.Shield),
+    SETTINGS("Ajustes", "Conexión, bloqueo, apariencia y copias", Icons.Default.Settings)
 }
