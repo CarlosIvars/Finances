@@ -47,9 +47,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.LocalDate
 
-/** Usa las pantallas de verdad y guarda una imagen de cada una en build/screens. */
+/**
+ * Usa las pantallas de verdad y guarda una imagen de cada una en build/screens.
+ * Densidad xhdpi porque a 440 dpi Robolectric no termina de medir los diálogos con campos de texto.
+ */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "es-rES-w390dp-h844dp-440dpi")
+@Config(sdk = [34], qualifiers = "es-rES-w390dp-h844dp-xhdpi")
 class ScreensTest {
 
     @get:Rule

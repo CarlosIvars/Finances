@@ -187,7 +187,7 @@ private fun defaultCategory(categories: List<Category>, type: TransactionType): 
 }
 
 @Composable
-internal fun TypeChip(label: String, selected: Boolean, color: Color, onClick: () -> Unit) {
+private fun TypeChip(label: String, selected: Boolean, color: Color, onClick: () -> Unit) {
     FilterChip(
         selected = selected,
         onClick = onClick,
@@ -198,7 +198,7 @@ internal fun TypeChip(label: String, selected: Boolean, color: Color, onClick: (
 
 /** Campo que no se escribe: al tocarlo abre una lista o un calendario. */
 @Composable
-internal fun PickerField(label: String, value: String, icon: ImageVector, onClick: () -> Unit) {
+private fun PickerField(label: String, value: String, icon: ImageVector, onClick: () -> Unit) {
     val interactions = remember { MutableInteractionSource() }
     LaunchedEffect(interactions) {
         interactions.interactions.collect { if (it is PressInteraction.Release) onClick() }
