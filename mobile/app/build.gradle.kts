@@ -7,9 +7,10 @@ plugins {
 
 // El Android que usan los tests lo descarga Gradle, que lo guarda en su caché y reintenta si falla.
 val robolectricSdk: Configuration by configurations.creating { isTransitive = false }
+val robolectricBaseSdk: Configuration by configurations.creating { isTransitive = false }
 val robolectricDir = layout.buildDirectory.dir("robolectric-sdk")
 val copyRobolectricSdk by tasks.registering(Copy::class) {
-    from(robolectricSdk)
+    from(robolectricSdk, robolectricBaseSdk)
     into(robolectricDir)
 }
 
@@ -97,7 +98,9 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
-    robolectricSdk(libs.robolectric.android.all)
+    robolectricSdk(libs.robolectric.android34)
+    // Robolectric siempre carga también el más reciente que conoce.
+    robolectricBaseSdk(libs.robolectric.android35)
     testImplementation(libs.json)
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
