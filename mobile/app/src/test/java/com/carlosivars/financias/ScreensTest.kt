@@ -114,9 +114,9 @@ class ScreensTest {
         var saved: TransactionForm? = null
         show { TransactionFormDialog(Category.ALL, TransactionType.INCOME, {}, { saved = it }) }
         compose.onNodeWithText("Guardar").performClick()
-        compose.onNodeWithText("Escribe un importe mayor que 0, por ejemplo 12,50.").assertIsDisplayed()
+        compose.onNodeWithText("Escribe un importe, por ejemplo 12,50").assertIsDisplayed()
         compose.onNode(hasSetTextAction() and hasText("Importe")).performTextInput("1.234,50")
-        compose.onNode(hasSetTextAction() and hasText("Concepto")).performTextInput("Paga extra")
+        compose.onNode(hasSetTextAction() and hasText("Concepto")).performScrollTo().performTextInput("Paga extra")
         shotDialog("alta")
         compose.onNodeWithText("Guardar").performClick()
         assertEquals(1234.5, saved!!.amount, 0.001)

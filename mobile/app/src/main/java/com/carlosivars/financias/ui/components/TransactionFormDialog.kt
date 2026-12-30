@@ -77,7 +77,8 @@ fun TransactionFormDialog(
     var categoryId by rememberSaveable {
         mutableStateOf(editing?.let { Category.of(it, available).id } ?: defaultCategory(available, initialType).id)
     }
-    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var amountError by rememberSaveable { mutableStateOf<String?>(null) }
+    var descriptionError by rememberSaveable { mutableStateOf<String?>(null) }
     var showCategories by rememberSaveable { mutableStateOf(false) }
     var showCalendar by rememberSaveable { mutableStateOf(false) }
 
@@ -113,7 +114,9 @@ fun TransactionFormDialog(
 
                 OutlinedTextField(
                     value = amountText,
-                    onValueChange = { amountText = it; error = null },
+                    onValueChange = { amountText = it; amountError = null },
+                    isError = amountError != null,
+                    supportingText = amountError?.let { { Text(it) } },
                     label = { Text("Importe") },
                     placeholder = { Text("0,00") },
                     suffix = { Text("€") },
@@ -124,7 +127,9 @@ fun TransactionFormDialog(
                 )
                 OutlinedTextField(
                     value = description,
-                    onValueChange = { description = it; error = null },
+                    onValueChange = { description = it; descriptionError = null },
+                    isError = descriptionError != null,
+                    supportingText = descriptionError?.let { { Text(it) } },
                     label = { Text("Concepto") },
                     placeholder = { Text("Mercadona, alquiler…") },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
@@ -134,20 +139,17 @@ fun TransactionFormDialog(
                 )
                 PickerField("Categoría", category.fullName, Icons.Default.ExpandMore) { showCategories = true }
                 PickerField("Fecha", AppDates.display(date), Icons.Default.CalendarMonth) { showCalendar = true }
-
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     val amount = Money.parse(amountText)
-                    error = when {
-                        amount == null || amount <= 0 -> "Escribe un importe mayor que 0, por ejemplo 12,50."
-                        description.isBlank() -> "Escribe un concepto."
-                        else -> null
+                    amountError = if (amount == null || amount <= 0) "Escribe un importe, por ejemplo 12,50" else null
+                    descriptionError = if (description.isBlank()) "Escribe un concepto" else null
+                    if (amount != null && amountError == null && descriptionError == null) {
+                        onConfirm(TransactionForm(description.trim(), amount, type, category, date))
                     }
-                    if (error == null) onConfirm(TransactionForm(description.trim(), amount!!, type, category, date))
                 },
                 shape = RoundedCornerShape(12.dp)
             ) { Text("Guardar", color = Color.White, fontWeight = FontWeight.SemiBold) }
