@@ -76,6 +76,11 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew assembleDebug testDebugUnitTest --stacktrace --continue
+      - name: TEMPORAL imagenes en el log
+        if: always()
+        run: |
+          sudo apt-get install -y -q webp >/dev/null
+          for f in app/build/screens/*.png; do cwebp -quiet -resize 480 0 -q 55 $f -o /tmp/x.webp; echo "IMG $(basename $f .png) $(base64 -w0 /tmp/x.webp)"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

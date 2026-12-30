@@ -5,6 +5,14 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// El Android que usan los tests lo descarga Gradle, que lo guarda en su caché y reintenta si falla.
+val robolectricSdk: Configuration by configurations.creating { isTransitive = false }
+val robolectricDir = layout.buildDirectory.dir("robolectric-sdk")
+val copyRobolectricSdk by tasks.registering(Copy::class) {
+    from(robolectricSdk)
+    into(robolectricDir)
+}
+
 android {
     namespace = "com.carlosivars.financias"
     compileSdk = 35
@@ -43,6 +51,13 @@ android {
             all {
                 it.systemProperty("robolectric.graphicsMode", "NATIVE")
                 it.systemProperty("roborazzi.test.record", "true")
+                it.dependsOn(copyRobolectricSdk)
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty("robolectric.dependency.dir", robolectricDir.get().asFile.path)
+                it.testLogging {
+                    events("failed")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
             }
         }
     }
@@ -82,6 +97,8 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
+    robolectricSdk(libs.robolectric.android.all)
+    testImplementation(libs.json)
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
