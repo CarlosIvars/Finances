@@ -170,7 +170,7 @@ class ScreensTest {
 
     @Test
     fun privacidad() {
-        show { PrivacyScreen(false, isConnected = true, isAiOn = false, {}, {}, {}, {}) }
+        show { PrivacyScreen(false, onOpenNotificationSettings = {}, isConnected = true, isAiOn = false, onOpenSettings = {}, onClearAllData = {}, onBackClick = {}) }
         shot("privacidad")
     }
 
