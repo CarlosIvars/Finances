@@ -1,5 +1,6 @@
 package com.carlosivars.financias.ui.screens
 
+import com.carlosivars.financias.ui.components.BackTopBar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,7 +20,9 @@ import androidx.compose.ui.unit.sp
 fun PrivacyScreen(
     isNotificationListenerActive: Boolean,
     onOpenNotificationSettings: () -> Unit,
-    onExportData: () -> Unit,
+    isConnected: Boolean,
+    isAiOn: Boolean,
+    onOpenSettings: () -> Unit,
     onClearAllData: () -> Unit,
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -27,31 +30,7 @@ fun PrivacyScreen(
     var showClearConfirmDialog by remember { mutableStateOf(false) }
 
     Scaffold(
-        topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBackClick) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowBack,
-                        contentDescription = "Volver",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Privacidad y Seguridad",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-        },
+        topBar = { BackTopBar("Privacidad", onBackClick) },
         containerColor = MaterialTheme.colorScheme.background
     ) { paddingValues ->
         LazyColumn(
@@ -91,14 +70,14 @@ fun PrivacyScreen(
                                 modifier = Modifier.size(24.dp)
                             )
                             Text(
-                                text = "Compromiso Offline-First",
+                                text = "Dónde están tus datos",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                         Text(
-                            text = "FinancIAs procesa tus movimientos bancarios estrictamente en tu dispositivo. Tu información financiera no se comercializa ni se transmite a servidores terceros sin tu autorización expresa.",
+                            text = if (isConnected) "En este móvil y en tu servidor de FinancIAs, que es con el que se sincroniza. En ningún otro sitio." else "Solo en este móvil. No estás conectado con ningún servidor.",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             lineHeight = 18.sp
@@ -110,7 +89,7 @@ fun PrivacyScreen(
             // Pilares de Seguridad
             item {
                 Text(
-                    text = "Medidas de Protección Activas",
+                    text = "Cómo se protegen",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -121,24 +100,24 @@ fun PrivacyScreen(
             item {
                 PrivacyFeatureItem(
                     icon = Icons.Default.Lock,
-                    title = "Cifrado Militar en Reposo",
-                    description = "Base de datos local protegida con SQLCipher (cifrado simétrico AES-256 bits). Las claves se resguardan en el Android Keystore seguro."
+                    title = "Guardados en este móvil",
+                    description = "Están en el espacio privado de la app, al que otras apps no pueden entrar, y los protege el cifrado del propio teléfono. Las contraseñas y claves se guardan además con el almacén seguro de Android. No se copian a Google Drive."
                 )
             }
 
             item {
                 PrivacyFeatureItem(
                     icon = Icons.Default.NotificationsActive,
-                    title = "Lectura Pasiva de Notificaciones",
-                    description = "El detector solo analiza notificaciones emitidas por entidades bancarias compatibles instaladas. Los datos personales irrelevantes se descartan en memoria."
+                    title = "Avisos del banco",
+                    description = "Solo se leen los de las apps que elijas en «Avisos del banco», y únicamente para apuntar tus pagos."
                 )
             }
 
             item {
                 PrivacyFeatureItem(
-                    icon = Icons.Default.CloudOff,
-                    title = "Sincronización Opcional",
-                    description = "La conexión con backend propio es opcional. Puedes utilizar la app 100% desconectada de la red."
+                    icon = Icons.Default.AutoAwesome,
+                    title = "Inteligencia artificial",
+                    description = if (isAiOn) "Activada: el concepto y el importe de los comercios que la app no reconoce se envían a Google Gemini. Puedes apagarla en Ajustes." else "Apagada: no se envía ningún movimiento a servicios de IA."
                 )
             }
 
@@ -163,13 +142,13 @@ fun PrivacyScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Servicio de Detección",
+                                text = "Permiso para leer avisos",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = if (isNotificationListenerActive) "Activo y supervisando entidades bancarias" else "Inactivo o sin permisos de accesibilidad",
+                                text = if (isNotificationListenerActive) "Concedido" else "No concedido",
                                 fontSize = 12.sp,
                                 color = if (isNotificationListenerActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                             )
@@ -187,7 +166,7 @@ fun PrivacyScreen(
             // Acciones de Datos (RGPD)
             item {
                 Text(
-                    text = "Tus Derechos de Datos (RGPD)",
+                    text = "Tus datos",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -201,14 +180,14 @@ fun PrivacyScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = onExportData,
+                        onClick = onOpenSettings,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
                     ) {
                         Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Exportar Copia", fontSize = 12.sp)
+                        Text("Guardar una copia", fontSize = 12.sp)
                     }
 
                     Button(
@@ -219,7 +198,7 @@ fun PrivacyScreen(
                     ) {
                         Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Borrar Todo", fontSize = 12.sp)
+                        Text("Borrar todo", fontSize = 12.sp)
                     }
                 }
             }
@@ -231,14 +210,14 @@ fun PrivacyScreen(
             onDismissRequest = { showClearConfirmDialog = false },
             title = {
                 Text(
-                    text = "Eliminar todos los datos",
+                    text = "¿Borrar todo de este móvil?",
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             },
             text = {
                 Text(
-                    text = "Esta acción eliminará de forma irreversible todas las transacciones, presupuestos y ajustes almacenados en tu dispositivo.",
+                    text = "Se borran los movimientos, presupuestos, claves y ajustes de este móvil, y se cierra la sesión. Lo que haya en la web no cambia. No se puede deshacer.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp
                 )
@@ -252,7 +231,7 @@ fun PrivacyScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Confirmar Borrado")
+                    Text("Borrar todo")
                 }
             },
             dismissButton = {

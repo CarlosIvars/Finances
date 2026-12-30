@@ -75,9 +75,15 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew assembleDebug testDebugUnitTest --stacktrace --continue
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          gradle-version: "8.13"
-      - run: gradle testDebugUnitTest assembleDebug --stacktrace
+          name: android-screens
+          path: |
+            mobile/app/build/screens/*.png
+            mobile/app/build/reports/tests/
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: financias-debug-apk

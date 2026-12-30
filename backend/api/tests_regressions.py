@@ -198,6 +198,15 @@ class SyncTests(ApiCase):
         self.client.force_login(self.other)
         self.assertEqual(self.push(item)['created'][0]['status'], 'created')
 
+    def test_confirming_on_mobile_clears_the_review_flag(self):
+        tx = self.tx(-5, '2026-03-10', category=self.cat('Ocio'), is_pending=True)
+        self.push({
+            'client_id': tx.client_id, 'server_id': tx.id, 'date': '2026-03-10', 'description': tx.description,
+            'amount': -5, 'type': 'expense', 'category_id': tx.category_id, 'base_updated_at': tx.updated_at.isoformat(),
+        })
+        tx.refresh_from_db()
+        self.assertFalse(tx.is_pending)
+
     def test_m2_old_apps_cannot_move_the_date(self):
         tx = self.tx(-20.35, '2026-03-10', category=self.cat('Ropa'))
         result = self.push({

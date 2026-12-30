@@ -6,6 +6,7 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.carlosivars.financias.data.TransactionRepository
 import com.carlosivars.financias.model.CapturedNotification
+import com.carlosivars.financias.model.TransactionType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,13 +17,6 @@ class BankingNotificationListener : NotificationListenerService() {
 
     companion object {
         private const val TAG = "FinancIAsListener"
-
-        private val ALLOWED_PACKAGES = setOf(
-            "net.inverline.bancosabadell.officelocator.android", // Banco Sabadell
-            "com.google.android.apps.walletnfcrel",             // Google Wallet
-            "com.google.android.gms",                           // Google Play Services Wallet
-            "com.carlosivars.financias"                         // FinancIAs (tests)
-        )
 
         fun isBankingOrWalletPackage(pkg: String): Boolean {
             return com.carlosivars.financias.model.SupportedBankApp.isAnySupported(pkg)
@@ -124,41 +118,26 @@ class BankingNotificationListener : NotificationListenerService() {
 
             val hash = calculateHash("$packageName|${sbn.id}|${sbn.postTime}|$title|$text")
             serviceScope.launch {
-                // Comprobar si la IA puede afinar la categoría por defecto.
-                val finalTransaction = if (parsedTransaction.category == "Otros gastos" && prefs.isAiCategorizationEnabled) {
-                    val aiCat = CategoryClassifier.classifyWithAi(
-                        merchantOrText = parsedTransaction.description,
-                        amount = parsedTransaction.amount,
-                        isIncome = parsedTransaction.type == com.carlosivars.financias.model.TransactionType.INCOME,
-                        prefs = prefs
+                val isUnclassified = parsedTransaction.category in
+                    setOf(CategoryClassifier.OTHER_EXPENSES, CategoryClassifier.OTHER_INCOME)
+                val finalTransaction = if (isUnclassified && prefs.isAiCategorizationEnabled) {
+                    parsedTransaction.copy(
+                        category = CategoryClassifier.classifyWithAi(
+                            merchantOrText = parsedTransaction.description,
+                            amount = parsedTransaction.amount,
+                            isIncome = parsedTransaction.type == TransactionType.INCOME,
+                            prefs = prefs
+                        )
                     )
-                    parsedTransaction.copy(category = aiCat)
                 } else {
                     parsedTransaction
                 }
 
-                // Comprobación de deduplicación cross-source (ej. Google Wallet + Banco Sabadell)
-                val recentTransactions = repository.getRecentTransactions(TransactionDeduplicator.DEDUP_WINDOW_MS * 2)
-                val dedupResult = TransactionDeduplicator.checkDuplicate(finalTransaction, recentTransactions)
-
-                when (dedupResult) {
-                    is DeduplicationResult.DuplicateOf -> {
-                        Log.w(
-                            TAG,
-                            "⚠️ Transacción duplicada cross-source ignorada: ${dedupResult.reason} (existente: ${dedupResult.existingTransactionId})"
-                        )
-                    }
-                    is DeduplicationResult.Unique -> {
-                        val inserted = repository.saveTransaction(finalTransaction, hash)
-                        if (inserted) {
-                            Log.i(
-                                TAG,
-                                "Movimiento guardado con éxito: ${finalTransaction.description} (${finalTransaction.amount} ${finalTransaction.currency}) [${finalTransaction.category}]"
-                            )
-                        } else {
-                            Log.d(TAG, "Movimiento duplicado ignorado por hash exacto: $hash")
-                        }
-                    }
+                // El mismo pago puede avisarlo el banco y Google Wallet. No se registran datos del movimiento en el log.
+                val recent = repository.getRecentNotifications(TransactionDeduplicator.DEDUP_WINDOW_MS * 2)
+                when (TransactionDeduplicator.checkDuplicate(finalTransaction, recent)) {
+                    is DeduplicationResult.DuplicateOf -> Log.i(TAG, "Aviso repetido de un pago ya guardado.")
+                    is DeduplicationResult.Unique -> repository.saveTransaction(finalTransaction, hash)
                 }
             }
         }

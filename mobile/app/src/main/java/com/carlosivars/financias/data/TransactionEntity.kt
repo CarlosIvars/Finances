@@ -19,7 +19,7 @@ data class TransactionEntity(
     val description: String,
     val amount: Double,
     val currency: String,
-    val type: String, // "INCOME" o "EXPENSE"
+    val type: String, // nombre de TransactionType
     val category: String,
     val categoryServerId: Int? = null,
     val subCategory: String? = null,
@@ -33,11 +33,13 @@ data class TransactionEntity(
     val pendingSync: Boolean = true,
     val serverId: Int? = null,
     val isDeleted: Boolean = false,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** Versión del servidor sobre la que se trabaja; permite detectar cambios hechos en la web. */
+    val serverUpdatedAt: String? = null
 ) {
     fun toDomain(): Transaction {
         val metaMap = mutableMapOf<String, String>()
-        if (!metadataJson.isNullOrBlank() && metadataJson != "{}") {
+        if (metadataJson.isNotBlank() && metadataJson != "{}") {
             try {
                 val json = JSONObject(metadataJson)
                 val keys = json.keys()
@@ -53,14 +55,14 @@ data class TransactionEntity(
             description = description,
             amount = amount,
             currency = currency,
-            type = if (type == "INCOME") TransactionType.INCOME else TransactionType.EXPENSE,
+            type = TransactionType.fromName(type),
             category = category,
             categoryServerId = categoryServerId,
             subCategory = subCategory,
             parentCategory = parentCategory,
             date = date,
             timestamp = timestamp,
-            source = TransactionSource.valueOf(source),
+            source = TransactionSource.fromName(source),
             rawNotificationText = rawText,
             metadata = metaMap,
             pendingSync = pendingSync,

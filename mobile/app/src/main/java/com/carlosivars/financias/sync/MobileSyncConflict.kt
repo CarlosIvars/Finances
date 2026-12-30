@@ -2,14 +2,8 @@ package com.carlosivars.financias.sync
 
 import com.carlosivars.financias.data.TransactionEntity
 
+/** El mismo movimiento se cambió en el móvil y en la web: decide la persona. */
 data class MobileSyncConflict(
-    val localTransaction: TransactionEntity,
-    val serverDescription: String,
-    val serverAmount: Double,
-    val serverDate: String,
-    val serverCategoryName: String,
-    val serverCategoryServerId: Int?,
-    val serverType: String,
-    val serverId: Int
+    val local: TransactionEntity,
+    val server: TransactionEntity
 )
-

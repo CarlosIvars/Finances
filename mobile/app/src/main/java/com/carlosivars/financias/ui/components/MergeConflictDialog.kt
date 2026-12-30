@@ -1,250 +1,104 @@
 package com.carlosivars.financias.ui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.carlosivars.financias.model.Category
+import com.carlosivars.financias.data.TransactionEntity
+import com.carlosivars.financias.model.TransactionType
 import com.carlosivars.financias.sync.MobileSyncConflict
+import com.carlosivars.financias.utils.AppDates
+import com.carlosivars.financias.utils.Money
 
 @Composable
 fun MergeConflictDialog(
     conflict: MobileSyncConflict,
-    categories: List<Category>? = null,
+    remaining: Int,
     onResolve: (keepLocal: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val local = conflict.localTransaction
-    val descDiff = local.description != conflict.serverDescription
-    val amountDiff = local.amount != conflict.serverAmount
-    val catDiff = local.category != conflict.serverCategoryName
-
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .background(Color(0xFFF59E0B).copy(alpha = 0.15f), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = Color(0xFFF59E0B),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                    Text(
-                        text = "Conflicto de Sincronización",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Merge Editor de Movimientos",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        },
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("Cambiaste esto en dos sitios", fontSize = 19.sp, fontWeight = FontWeight.Bold) },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Este movimiento fue editado tanto en el móvil como en el servidor con datos discordantes. Elige qué versión deseas conservar:",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 18.sp
+                    "Este movimiento se editó en el móvil y también en la web. ¿Con cuál te quedas?" +
+                        if (remaining > 1) " Después quedan ${remaining - 1} más." else "",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                // Tarjeta Móvil Local
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, Color(0xFF3B82F6).copy(alpha = 0.3f), RoundedCornerShape(14.dp)),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF3B82F6).copy(alpha = 0.05f)),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PhoneAndroid,
-                                contentDescription = null,
-                                tint = Color(0xFF3B82F6),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "VERSIÓN MÓVIL LOCAL",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF3B82F6)
-                            )
-                        }
-
-                        Text(
-                            text = "Concepto: ${local.description}",
-                            fontSize = 13.sp,
-                            fontWeight = if (descDiff) FontWeight.Bold else FontWeight.Normal,
-                            color = if (descDiff) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Importe: ${String.format(java.util.Locale.US, "%.2f", local.amount)} € (${local.type})",
-                            fontSize = 13.sp,
-                            fontWeight = if (amountDiff) FontWeight.Bold else FontWeight.Normal,
-                            color = if (amountDiff) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "Categoría:",
-                                fontSize = 13.sp,
-                                fontWeight = if (catDiff) FontWeight.Bold else FontWeight.Normal,
-                                color = if (catDiff) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
-                            )
-                            val localCat = Category.findByName(local.category, categories)
-                            CategoryIcon(
-                                categoryIdOrName = localCat.id,
-                                iconName = localCat.icon,
-                                colorHex = localCat.colorHex,
-                                size = 24.dp,
-                                iconSize = 13.dp,
-                                shapeRadius = 6.dp
-                            )
-                            Text(
-                                text = local.category,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = try { Color(android.graphics.Color.parseColor(localCat.colorHex)) } catch (_: Exception) { MaterialTheme.colorScheme.primary }
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = { onResolve(true) },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Mantener Versión Móvil", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-
-                // Tarjeta Servidor Nube
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, Color(0xFF10B981).copy(alpha = 0.3f), RoundedCornerShape(14.dp)),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF10B981).copy(alpha = 0.05f)),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Cloud,
-                                contentDescription = null,
-                                tint = Color(0xFF10B981),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "VERSIÓN SERVIDOR (NUBE)",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF10B981)
-                            )
-                        }
-
-                        Text(
-                            text = "Concepto: ${conflict.serverDescription}",
-                            fontSize = 13.sp,
-                            fontWeight = if (descDiff) FontWeight.Bold else FontWeight.Normal,
-                            color = if (descDiff) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Importe: ${String.format(java.util.Locale.US, "%.2f", conflict.serverAmount)} € (${conflict.serverType})",
-                            fontSize = 13.sp,
-                            fontWeight = if (amountDiff) FontWeight.Bold else FontWeight.Normal,
-                            color = if (amountDiff) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "Categoría:",
-                                fontSize = 13.sp,
-                                fontWeight = if (catDiff) FontWeight.Bold else FontWeight.Normal,
-                                color = if (catDiff) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
-                            )
-                            val serverCat = Category.findByName(conflict.serverCategoryName, categories)
-                            CategoryIcon(
-                                categoryIdOrName = serverCat.id,
-                                iconName = serverCat.icon,
-                                colorHex = serverCat.colorHex,
-                                size = 24.dp,
-                                iconSize = 13.dp,
-                                shapeRadius = 6.dp
-                            )
-                            Text(
-                                text = conflict.serverCategoryName,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = try { Color(android.graphics.Color.parseColor(serverCat.colorHex)) } catch (_: Exception) { MaterialTheme.colorScheme.primary }
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = { onResolve(false) },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Aceptar Versión Servidor", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
+                VersionCard("En el móvil", Icons.Default.PhoneAndroid, conflict.local, conflict.server, "Quedarme con la del móvil") { onResolve(true) }
+                VersionCard("En la web", Icons.Default.Computer, conflict.server, conflict.local, "Quedarme con la de la web") { onResolve(false) }
             }
         },
         confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Omitir", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        },
-        shape = RoundedCornerShape(20.dp),
-        containerColor = MaterialTheme.colorScheme.surface
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Decidir más tarde") } }
     )
 }
 
+@Composable
+private fun VersionCard(
+    title: String,
+    icon: ImageVector,
+    version: TransactionEntity,
+    other: TransactionEntity,
+    action: String,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            }
+            Field(version.description, version.description != other.description)
+            Field(signed(version), signed(version) != signed(other))
+            Field(version.category, version.category != other.category)
+            Field(AppDates.display(version.date), version.date != other.date)
+            Button(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text(action, fontSize = 13.sp) }
+        }
+    }
+}
+
+/** Lo que no coincide se resalta y se marca también con texto, no solo con color. */
+@Composable
+private fun Field(value: String, differs: Boolean) {
+    Text(
+        text = if (differs) "$value  · distinto" else value,
+        fontSize = 14.sp,
+        fontWeight = if (differs) FontWeight.Bold else FontWeight.Normal,
+        color = MaterialTheme.colorScheme.onSurface
+    )
+}
+
+private fun signed(tx: TransactionEntity): String =
+    (if (TransactionType.fromName(tx.type).isPositive) "+" else "−") + Money.format(tx.amount, tx.currency)

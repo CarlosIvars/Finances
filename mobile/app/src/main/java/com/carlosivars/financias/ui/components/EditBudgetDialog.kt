@@ -15,6 +15,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.carlosivars.financias.model.Category
+import com.carlosivars.financias.utils.Money
 import com.carlosivars.financias.ui.theme.*
 
 @Composable
@@ -24,7 +25,7 @@ fun EditBudgetDialog(
     onDismiss: () -> Unit,
     onConfirm: (categoryId: String, categoryName: String, limit: Double, colorHex: String) -> Unit
 ) {
-    var limitText by remember { mutableStateOf(if (initialLimit > 0) initialLimit.toString() else "") }
+    var limitText by remember { mutableStateOf(if (initialLimit > 0) Money.toInput(initialLimit) else "") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val catColor = try {
@@ -49,7 +50,7 @@ fun EditBudgetDialog(
                     shapeRadius = 8.dp
                 )
                 Text(
-                    text = "Presupuesto: ${initialCategory.name}",
+                    text = "Presupuesto de ${initialCategory.name}",
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
                     color = MaterialTheme.colorScheme.onSurface
@@ -64,7 +65,7 @@ fun EditBudgetDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Indica el límite máximo mensual que planeas gastar en esta categoría.",
+                    text = "¿Cuánto quieres gastar como máximo al mes en esta categoría?",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -72,11 +73,11 @@ fun EditBudgetDialog(
                 OutlinedTextField(
                     value = limitText,
                     onValueChange = {
-                        limitText = it.replace(',', '.')
+                        limitText = it
                         errorMessage = null
                     },
-                    label = { Text("Límite Mensual (€)") },
-                    placeholder = { Text("ej. 250.00") },
+                    label = { Text("Límite mensual (€)") },
+                    placeholder = { Text("250,00") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -104,9 +105,9 @@ fun EditBudgetDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val limit = limitText.toDoubleOrNull()
+                    val limit = Money.parse(limitText)
                     if (limit == null || limit <= 0) {
-                        errorMessage = "Introduce un límite válido mayor que 0"
+                        errorMessage = "Escribe un importe mayor que 0, por ejemplo 250."
                         return@Button
                     }
                     onConfirm(
@@ -123,8 +124,15 @@ fun EditBudgetDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row {
+                if (initialLimit > 0) {
+                    TextButton(onClick = { onConfirm(initialCategory.id, initialCategory.name, 0.0, initialCategory.colorHex) }) {
+                        Text("Quitar límite", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancelar", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         },
         containerColor = MaterialTheme.colorScheme.surface,

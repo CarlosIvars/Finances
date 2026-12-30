@@ -4,34 +4,33 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface BudgetDao {
 
-    @Query("SELECT * FROM budgets ORDER BY monthlyLimit DESC")
+    @Query("SELECT * FROM budgets WHERE monthlyLimit > 0 ORDER BY monthlyLimit DESC")
     fun getAllBudgets(): Flow<List<BudgetEntity>>
+
+    @Query("SELECT * FROM budgets WHERE pendingSync = 1")
+    suspend fun getPending(): List<BudgetEntity>
+
+    @Query("SELECT COUNT(*) FROM budgets WHERE pendingSync = 1")
+    suspend fun countPending(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun setBudget(budget: BudgetEntity)
 
-    @Query("DELETE FROM budgets WHERE categoryId = :categoryId")
-    suspend fun deleteBudget(categoryId: String)
-
-    @Query("DELETE FROM budgets WHERE categoryName = :categoryName OR categoryId = :categoryId")
-    suspend fun deleteByCategory(categoryId: String, categoryName: String)
-
-    @Query("DELETE FROM budgets")
-    suspend fun clear()
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(budgets: List<BudgetEntity>)
 
-    @Transaction
-    suspend fun replaceAll(budgets: List<BudgetEntity>) {
-        clear()
-        insertAll(budgets)
-    }
-}
+    /** Solo si no se ha vuelto a cambiar mientras se enviaba. */
+    @Query("UPDATE budgets SET pendingSync = 0 WHERE categoryId = :categoryId AND monthlyLimit = :sentLimit")
+    suspend fun markAsSynced(categoryId: String, sentLimit: Double)
 
+    @Query("DELETE FROM budgets WHERE pendingSync = 0")
+    suspend fun clearSynced()
+
+    @Query("DELETE FROM budgets")
+    suspend fun clear()
+}

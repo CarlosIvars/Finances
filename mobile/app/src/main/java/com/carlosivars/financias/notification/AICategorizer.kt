@@ -31,7 +31,7 @@ object AICategorizer {
         if (apiKey.isBlank()) return@withContext null
 
         try {
-            val endpoint = "$GEMINI_BASE_URL/$model:generateContent?key=$apiKey"
+            val endpoint = "$GEMINI_BASE_URL/$model:generateContent"
             val url = URL(endpoint)
             val connection = url.openConnection() as HttpURLConnection
             connection.requestMethod = "POST"
@@ -103,19 +103,12 @@ object AICategorizer {
                                     it.id.equals(rawCategory, ignoreCase = true)
                         }
                         if (matched != null) {
-                            Log.i(TAG, "Gemini clasificó '$merchantOrConcept' como '${matched.name}'")
                             return@withContext matched.name
                         }
                     }
                 }
             } else {
-                val errStream = connection.errorStream
-                val errText = if (errStream != null) {
-                    BufferedReader(InputStreamReader(errStream, "UTF-8")).use { it.readText() }
-                } else {
-                    "Sin contenido"
-                }
-                Log.e(TAG, "Gemini API HTTP $responseCode: $errText")
+                Log.w(TAG, "Gemini ha respondido con el código $responseCode")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error invocando Gemini API: ${e.message}", e)
@@ -135,7 +128,7 @@ object AICategorizer {
         if (apiKey.isBlank()) return@withContext Pair(false, "La clave de API está vacía.")
 
         try {
-            val endpoint = "$GEMINI_BASE_URL/$model:generateContent?key=$apiKey"
+            val endpoint = "$GEMINI_BASE_URL/$model:generateContent"
             val url = URL(endpoint)
             val connection = url.openConnection() as HttpURLConnection
             connection.requestMethod = "POST"

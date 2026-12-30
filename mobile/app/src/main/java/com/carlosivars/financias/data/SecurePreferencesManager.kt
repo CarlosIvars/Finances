@@ -43,9 +43,27 @@ class SecurePreferencesManager(context: Context) {
         get() = sharedPreferences.getLong(KEY_LAST_SYNC, 0L)
         set(value) = sharedPreferences.edit().putLong(KEY_LAST_SYNC, value).apply()
 
-    var hasCompletedOneTimeHardSync: Boolean
-        get() = sharedPreferences.getBoolean("has_completed_one_time_hard_sync_v1", false)
-        set(value) = sharedPreferences.edit().putBoolean("has_completed_one_time_hard_sync_v1", value).apply()
+    /** Hora del servidor de la última descarga completa. Vacío = descargar todo. */
+    var syncSince: String
+        get() = sharedPreferences.getString(KEY_SYNC_SINCE, "") ?: ""
+        set(value) = sharedPreferences.edit().putString(KEY_SYNC_SINCE, value).apply()
+
+    var cloudRefreshToken: String
+        get() = sharedPreferences.getString(KEY_CLOUD_REFRESH_TOKEN, "") ?: ""
+        set(value) = sharedPreferences.edit().putString(KEY_CLOUD_REFRESH_TOKEN, value).apply()
+
+    /** Usuario con el que se inició sesión; vacío si se usa un token manual. */
+    var cloudUsername: String
+        get() = sharedPreferences.getString(KEY_CLOUD_USERNAME, "") ?: ""
+        set(value) = sharedPreferences.edit().putString(KEY_CLOUD_USERNAME, value).apply()
+
+    /** Pide el PIN, patrón o huella del teléfono al abrir la app. */
+    var isAppLockEnabled: Boolean
+        get() = sharedPreferences.getBoolean(KEY_APP_LOCK, false)
+        set(value) = sharedPreferences.edit().putBoolean(KEY_APP_LOCK, value).apply()
+
+    val isCloudConfigured: Boolean
+        get() = cloudServerUrl.isNotBlank() && cloudAuthToken.isNotBlank()
 
     var isSabadellTrackerEnabled: Boolean
         get() = sharedPreferences.getBoolean(KEY_SABADELL_ENABLED, true)
@@ -131,6 +149,9 @@ class SecurePreferencesManager(context: Context) {
         val current = getMonitoredPackages().toMutableSet()
         if (enabled) {
             current.add(packageName)
+            // Interruptores de versiones anteriores que ya no tienen su propia pantalla.
+            if (packageName.contains("sabadell", ignoreCase = true)) isSabadellTrackerEnabled = true
+            if (packageName.contains("wallet", ignoreCase = true)) isWalletTrackerEnabled = true
         } else {
             current.remove(packageName)
             // Remover también variantes si es una app conocida
@@ -153,19 +174,39 @@ class SecurePreferencesManager(context: Context) {
 
     fun setAppMonitored(appId: String, enabled: Boolean) = setPackageMonitored(appId, enabled)
 
+    /** Versiones anteriores activaban la IA con una clave incluida en la propia app. */
     init {
-        // Inicialización segura: si aún no hay clave configurada en el Keystore,
-        // se guarda de inmediato con cifrado por hardware AES-256-GCM.
-        if (geminiApiKey.isBlank()) {
-            val kPart1 = "AQ.Ab8RN6L1YtG7O3"
-            val kPart2 = "XE5TcdXb9P-NbH20R"
-            val kPart3 = "bt3lQH1ClpinSAsWKqw"
-            geminiApiKey = kPart1 + kPart2 + kPart3
-            isAiCategorizationEnabled = true
+        if (!sharedPreferences.getBoolean(KEY_AI_OPT_IN, false)) {
+            sharedPreferences.edit()
+                .remove(KEY_GEMINI_API_KEY)
+                .remove(KEY_AI_CATEGORIZATION_ENABLED)
+                .putBoolean(KEY_AI_OPT_IN, true)
+                .apply()
         }
     }
 
+    fun clearAccount() {
+        sharedPreferences.edit()
+            .remove(KEY_CLOUD_AUTH_TOKEN)
+            .remove(KEY_CLOUD_REFRESH_TOKEN)
+            .remove(KEY_CLOUD_USERNAME)
+            .remove(KEY_LAST_SYNC)
+            .remove(KEY_SYNC_SINCE)
+            .remove(KEY_CLOUD_SYNC_ENABLED)
+            .apply()
+    }
+
+    /** Borra también direcciones, claves y preferencias. */
+    fun clearAll() {
+        sharedPreferences.edit().clear().putBoolean(KEY_AI_OPT_IN, true).apply()
+    }
+
     companion object {
+        private const val KEY_SYNC_SINCE = "sync_since_server_time"
+        private const val KEY_CLOUD_REFRESH_TOKEN = "cloud_refresh_token"
+        private const val KEY_CLOUD_USERNAME = "cloud_username"
+        private const val KEY_APP_LOCK = "app_lock_enabled"
+        private const val KEY_AI_OPT_IN = "ai_opt_in_only"
         private const val KEY_CLOUD_SYNC_ENABLED = "cloud_sync_enabled"
         private const val KEY_CLOUD_SERVER_URL = "cloud_server_url"
         private const val KEY_CLOUD_AUTH_TOKEN = "cloud_auth_token"
